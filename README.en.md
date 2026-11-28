@@ -13,13 +13,13 @@ Use a paired Bluetooth device (watch / earbuds / band) as a key: while it is onl
 ---
 
 > [!IMPORTANT]
-> **Use 6.4.6.** Other versions may have functional defects or security vulnerabilities; they are kept for history only — use them with caution.
+> **Use 6.5.1.** Other versions may have functional defects or security vulnerabilities; they are kept for history only — use them with caution.
 >
-> **The source has been updated to 6.5.1**, but no signed build has been released yet; Releases still point to 6.4.6. Building 6.5.1 yourself produces an unsigned APK that cannot be installed directly.
+> **After installing 6.5.1 you must deploy again, and pick one of the three unlock methods.** The daemon script changed with this version and the old one is not replaced automatically; while all three options are off, deploying is refused and no PIN is injected.
 >
-> **Wireless debugging: every build before 6.4.0 (including 6.3.9) has a known bug and may fail to pair or connect.** Use **6.4.0 or later** (the current recommendation is **6.4.6**) if you need wireless debugging; 6.4.0 fixes pairing-service discovery, connect-port discovery and the notification send button. **6.3.9 is a historical build** (versionCode 639) whose wireless debugging is unreliable — do not rely on it.
+> **Wireless debugging: every build before 6.4.0 (including 6.3.9) has a known bug and may fail to pair or connect.** Use **6.4.0 or later** (the current recommendation is **6.5.1**) if you need wireless debugging; 6.4.0 fixes pairing-service discovery, connect-port discovery and the notification send button. **6.3.9 is a historical build** (versionCode 639) whose wireless debugging is unreliable — do not rely on it.
 >
-> **Android 17 / HyperOS 4: you must use 6.4.6 and keep “Settings → Unlock enhancements → Android 17 compatibility” enabled.** 6.4.3 and earlier cannot detect the keyguard on Android 17 and will never unlock.
+> **Android 17 / HyperOS 4: use 6.4.6 or later (currently 6.5.1) and keep “Settings → Unlock enhancements → Android 17 compatibility” enabled.** 6.4.3 and earlier cannot detect the keyguard on Android 17 and will never unlock.
 >
 > **Unsigned APKs are never uploaded to any Release.** The repository holds source code and documentation only; Releases contain signed builds only.
 
@@ -32,9 +32,9 @@ Not suitable for:
 - Pattern or mixed-password lock screens (only a 4–16 digit numeric PIN is supported);
 - Users with very high security requirements who cannot accept shell-level access;
 
-## 6.5.1 update (source only, unsigned)
+## 6.5.1 update (recommended)
 
-> This section describes source version 6.5.1 (versionCode 651). No signed build has been released; Releases still point to 6.4.6, and building it yourself yields an unsigned APK.
+> This section describes 6.5.1 (versionCode 651). The signed build is published — see [Release v6.5.1](https://github.com/cynhy/smart-unlock-ynhy/releases/tag/v6.5.1).
 
 - **Three unlock methods, choose one**: unlock as the screen wakes / unlock after swiping up / unlock only when woken by the power button. Mutually exclusive, all off by default; deploying is refused while all three are off
 - **Turn the screen off when the device disconnects** (Advanced, off by default): after three consecutive checks find every unlock condition gone, the screen turns off; the power key is pressed only while the screen is on; each screen-off posts a silent notification
@@ -46,9 +46,9 @@ Not suitable for:
 - Announcements: the in-app changelog stopped at 6.3.6 and now covers 6.4.0 through 6.5.1
 - **Deploy and enable again after upgrading**
 
-## 6.4.6 update (recommended)
+## 6.4.6 update (Android 17 compatibility patch)
 
-> **Important: on Android 17 / HyperOS 4 you must use 6.4.6 and keep “Settings → Unlock enhancements → Android 17 compatibility” enabled.** 6.4.3 and earlier never trigger an unlock on Android 17.
+> **Important: on Android 17 / HyperOS 4 you need 6.4.6 or later and must keep “Settings → Unlock enhancements → Android 17 compatibility” enabled.** 6.4.3 and earlier never trigger an unlock on Android 17.
 
 This release is an **Android 17 / HyperOS 4 compatibility patch**; behaviour on Android 8.0 – 16 is identical to 6.4.3. The three authorization paths, Bluetooth / Wi-Fi conditions and extended unlock are unchanged.
 
@@ -89,7 +89,7 @@ Other improvements:
 
 ## 6.4.3 update (wireless-debugging fixes)
 
-> **Important: every build before 6.4.0 (including 6.3.9) has a known wireless-debugging bug — the pairing service may not be found, the connect port may be missing after pairing, or the notification send button may not respond.** Use 6.4.0 or later (6.4.6 recommended).
+> **Important: every build before 6.4.0 (including 6.3.9) has a known wireless-debugging bug — the pairing service may not be found, the connect port may be missing after pairing, or the notification send button may not respond.** Use 6.4.0 or later (6.5.1 recommended).
 
 Note: the core wireless-debugging fixes shipped in **6.4.0**; 6.4.3 keeps them and adds the split-screen hint.
 
@@ -147,12 +147,13 @@ The three are mutually exclusive; after switching, tap “Deploy & enable” aga
 
 ## Download
 
-### Recommended build (6.4.6)
+### Recommended build (6.5.1)
 
 | Version | Download | Notes |
 | --- | --- | --- |
-| **6.4.6** | [watch-unlock-6.4.6-signed.apk](https://github.com/cynhy/smart-unlock-ynhy/releases/download/v6.4.6/watch-unlock-6.4.6-signed.apk) | **Currently recommended**: Android 17 / HyperOS 4 compatibility (keyguard detection + wake polling + keypad focus), plus every 6.4.3 fix |
-| 6.4.3 | [watch-unlock-6.4.3-signed.apk](https://github.com/cynhy/smart-unlock-ynhy/releases/download/v6.4.3/watch-unlock-6.4.3-signed.apk) | Previous build: wireless-debugging fixes (pairing discovery / connect port / big send button) + Root stability fixes + Web ADB two-phone flow; **cannot unlock on Android 17** |
+| **6.5.1** | [watch-unlock-6.5.1-signed.apk](https://github.com/cynhy/smart-unlock-ynhy/releases/download/v6.5.1/watch-unlock-6.5.1-signed.apk) | **Currently recommended**: three unlock methods, screen off on disconnect, config-reload fix, unlock stats / diagnostics / tile, plus the 6.4.6 Android 17 compatibility |
+| 6.4.6 | [watch-unlock-6.4.6-signed.apk](https://github.com/cynhy/smart-unlock-ynhy/releases/download/v6.4.6/watch-unlock-6.4.6-signed.apk) | Previous recommendation: Android 17 / HyperOS 4 compatibility (keyguard detection + wake polling + keypad focus), plus every 6.4.3 fix |
+| 6.4.3 | [watch-unlock-6.4.3-signed.apk](https://github.com/cynhy/smart-unlock-ynhy/releases/download/v6.4.3/watch-unlock-6.4.3-signed.apk) | Wireless-debugging fixes (pairing discovery / connect port / big send button) + Root stability fixes + Web ADB two-phone flow; **cannot unlock on Android 17** |
 
 ### Other signed builds (historical, may have functional defects or security vulnerabilities)
 
@@ -180,13 +181,13 @@ The three are mutually exclusive; after switching, tap “Deploy & enable” aga
 
 ## Quick start
 
-1. **Install**: use 6.4.6; other versions may have functional defects or security vulnerabilities.
+1. **Install**: use 6.5.1; other versions may have functional defects or security vulnerabilities.
 2. **Authorize**: Settings → Authorization method → Shizuku (recommended) / Root / Wireless debugging, and follow the on-screen steps.
 3. **Pair the device**: pair the watch / earbuds in system Bluetooth first, then tap “Rescan” in the app and tick it.
 4. **Enter the PIN**: use the same 4–16 digit PIN as the system lock screen.
 5. **Deploy & enable**: back on the home page, tap “Deploy & enable”, then lock and wake the screen to test.
 
-The complete steps, optional features and troubleshooting are in **[docs/使用说明.md](docs/使用说明.md)** (Chinese, updated to 6.4.6).
+The complete steps, optional features and troubleshooting are in **[docs/使用说明.md](docs/使用说明.md)** (Chinese, updated to 6.5.1).
 
 ## Web ADB (no loopback port)
 
@@ -225,7 +226,7 @@ See [docs/网页版ADB-使用说明.md](docs/网页版ADB-使用说明.md) (Chin
 | Permissions | Notifications, nearby devices (Android 12+); network for wireless debugging |
 | Recommended | Battery policy “unrestricted”, allow autostart / background pop-ups |
 
-Not supported: pattern / mixed passwords, iOS as a Web ADB host, auto-lock when the device leaves, remote unlocking.
+Not supported: pattern / mixed passwords, iOS as a Web ADB host, detecting whether the device is worn (connection only), remote unlocking.
 
 ## How it works
 
@@ -247,13 +248,13 @@ Source lives in [`app/`](app). No Gradle; the build uses `aapt2 + javac + d8 + z
 
 ```powershell
 Remove-Item Env:SMART_KS_PASS -ErrorAction SilentlyContinue   # no passphrase = unsigned output only
-$env:WU_VC=646
-$env:WU_VN='6.4.6'
+$env:WU_VC=651
+$env:WU_VN='6.5.1'
 powershell -NoProfile -ExecutionPolicy Bypass -File app\build.ps1
 ```
 
 - Output: `app\build\aligned.apk` (unsigned);
-- With `SMART_KS_PASS` set (official passphrase), the output is `watch-unlock-6.4.6-signed.apk` (rename with `WU_APK`);
+- With `SMART_KS_PASS` set (official passphrase), the output is `watch-unlock-6.5.1-signed.apk` (rename with `WU_APK`);
 - Non-ASCII source paths are mirrored to `%TEMP%\watch-unlock-build` automatically, and the artifact is copied back to `app\build`;
 - Dependency jars are not committed; see [`libs/README.md`](libs/README.md).
 
@@ -261,7 +262,7 @@ Signing:
 
 ```powershell
 apksigner sign --ks <your keystore> --ks-pass pass:<passphrase> `
-  --out watch-unlock-6.4.6-signed.apk app\build\aligned.apk
+  --out watch-unlock-6.5.1-signed.apk app\build\aligned.apk
 ```
 
 ## Layout
