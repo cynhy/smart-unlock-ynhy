@@ -39,6 +39,9 @@ public class SettingsActivity extends Activity {
     private LinearLayout musicAppsBox;
     private EditText musicPkgField;
 
+    /** 「更好的视觉」当前是否开启；卡片材质在构建时确定，切换后重建 Activity */
+    private boolean glassOn;
+
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService pool = Executors.newSingleThreadExecutor();
 
@@ -49,8 +52,14 @@ public class SettingsActivity extends Activity {
         Privilege.init(this);
         setTitle(I18n.t("设置", "Settings"));
 
+        glassOn = Prefs.glass(this);
+
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(C_BG);
+        if (glassOn) {
+            sv.setBackground(Glass.backdrop(this));
+        } else {
+            sv.setBackgroundColor(C_BG);
+        }
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16), dp(18), dp(16), dp(28));
@@ -76,7 +85,7 @@ public class SettingsActivity extends Activity {
         root.addView(sub, lpSub);
 
         root.addView(buildEngine(), gap(12));
-        root.addView(buildVibrate(), gap(12));
+        root.addView(buildExperience(), gap(12));
         root.addView(buildMusic(), gap(12));
         root.addView(buildEnhance(), gap(12));
         root.addView(buildLogs(), gap(12));
@@ -230,17 +239,33 @@ public class SettingsActivity extends Activity {
         });
     }
 
-    // ---------- 震感 ----------
+    // ---------- 更好的应用体验（震感 + 视觉） ----------
 
-    private LinearLayout buildVibrate() {
+    private LinearLayout buildExperience() {
         LinearLayout c = card();
-        c.addView(sectionTitle(I18n.t("震感反馈", "Haptics")));
+        c.addView(sectionTitle(I18n.t("更好的应用体验", "Better app experience")));
+        c.addView(hint(I18n.t("两项都只影响观感，不改变解锁逻辑，也不增加后台耗电。",
+                "Both only change how the app looks. Unlock behaviour is untouched and there is no extra background cost.")));
+
         switchRow(c,
                 I18n.t("点击震动", "Tap vibration"),
                 I18n.t("点击按钮和开关时轻微震动一次；关闭后完全静音。",
                         "A light vibration when tapping buttons and switches; off means silent."),
                 Prefs.vibrate(this), v -> {
                     Prefs.setVibrate(this, v);
+                });
+
+        switchRow(c,
+                I18n.t("更好的视觉", "Better visuals"),
+                I18n.t("半透明卡片叠在柔和光晕上，边缘带一道高光。"
+                                + "绘制一次后即静止，滚动不重绘，所以不耗电；关闭后回到纯白卡片。",
+                        "Translucent cards over a soft glow, with a highlight along the edge. "
+                                + "Painted once and left static while scrolling, so it costs no battery; "
+                                + "off restores plain white cards."),
+                Prefs.glass(this), v -> {
+                    Prefs.setGlass(this, v);
+                    // 背景与每个卡片的材质在构建时确定，切换后重建界面一次即可全部生效
+                    ui.postDelayed(this::recreate, 120);
                 });
         return c;
     }
@@ -529,12 +554,17 @@ public class SettingsActivity extends Activity {
     private LinearLayout card() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(C_CARD);
-        g.setCornerRadius(dp(16));
-        l.setBackground(g);
+        if (glassOn) {
+            l.setBackground(Glass.card(this));
+            l.setElevation(dp(2));
+        } else {
+            GradientDrawable g = new GradientDrawable();
+            g.setColor(C_CARD);
+            g.setCornerRadius(dp(16));
+            l.setBackground(g);
+            l.setElevation(dp(1));
+        }
         l.setPadding(dp(16), dp(14), dp(16), dp(14));
-        l.setElevation(dp(1));
         return l;
     }
 

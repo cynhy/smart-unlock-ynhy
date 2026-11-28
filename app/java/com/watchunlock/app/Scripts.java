@@ -40,13 +40,19 @@ public final class Scripts {
     public static final String DAEMON = DIR + "/wu-daemon.sh";
     public static final String STOP = DIR + "/wu-stop.sh";
     public static final String LOG = DIR + "/wu.log";
+    /**
+     * 脚本指纹：部署时把「写进手机的那份 wu-daemon.sh」的 md5 记在这里。
+     * 升级 APK 只会换掉 assets 里的副本，手机里正在跑的脚本不会自动更新 ——
+     * 没有这个文件，应用无法区分「跑的是新脚本」还是「跑的是上次部署的旧脚本」。
+     */
+    public static final String VER = DIR + "/.ver";
     public static final String STATE = "/data/local/tmp/wu.state";
     /** 在线判定缓存。wu.present 故意不在这里：它记录「应用是否在监听蓝牙事件」，
      *  重启时若删掉会永久退化成每次亮屏现查（慢 200~350ms）。 */
     public static final String PRESENT = "/data/local/tmp/wu.present";
     private static final String RUNTIME_CACHE = "/data/local/tmp/wu.cm* /data/local/tmp/wu.kw* "
             + "/data/local/tmp/wu.ident* /data/local/tmp/wu.bt* /data/local/tmp/wu.hit* /data/local/tmp/wu.ui* "
-            + "/data/local/tmp/wu.present.tmp*";
+            + "/data/local/tmp/wu.present.tmp* /data/local/tmp/wu.reload";
 
     private Scripts() {
     }
@@ -98,7 +104,8 @@ public final class Scripts {
                                     String wifiList, boolean wifiUnlock, boolean wifiRequired,
                                     boolean simGuard, String rssi) {
         return configText(pin, targets, all, wifiList, wifiUnlock, wifiRequired, simGuard, rssi,
-                false, "", false, true, false, true, false, true, false, false, false, true);
+                false, "", false, true, false, true, false, true, false, false, false, true,
+                false, "screen");
     }
 
     public static String configText(String pin, String targets, boolean all,
@@ -109,7 +116,9 @@ public final class Scripts {
                                     boolean macStrict, boolean macFallback,
                                     boolean wifiBind, boolean wifiAllowOpen,
                                     boolean extendUnlock, boolean presenceLive,
-                                    boolean a17Compat) {
+                                    boolean a17Compat,
+                                    boolean screenOffOnLeave,
+                                    String triggerMode) {
         String r = rssi == null ? "0" : rssi.trim();
         if (!r.matches("-?[0-9]{1,3}")) r = "0";
         String pkg = musicPkg == null ? "" : musicPkg.trim();
@@ -136,9 +145,17 @@ public final class Scripts {
                 + "WIFI_ALLOW_OPEN=\"" + (wifiAllowOpen ? "1" : "0") + "\"\n"
                 + "EXTEND_UNLOCK=\"" + (extendUnlock ? "1" : "0") + "\"\n"
                 + "A17_COMPAT=\"" + (a17Compat ? "1" : "0") + "\"\n"
+                + "SCREEN_OFF_ON_LEAVE=\"" + (screenOffOnLeave ? "1" : "0") + "\"\n"
+                + "TRIGGER_MODE=\"" + triggerModeSafe(triggerMode) + "\"\n"
                 + "DEBOUNCE=6\n"
                 + "MAX_FAILS=3\n"
                 + "COOLDOWN=600\n";
+    }
+
+    /** 解锁条件白名单：只允许四值之一，防止把任意字符串写进配置 */
+    static String triggerModeSafe(String v) {
+        if ("screen".equals(v) || "touch".equals(v) || "power".equals(v)) return v;
+        return "none";
     }
 
     /** 单引号包裹，串内的 ' 变成 '\''；被 shell source 时不做任何展开 */
@@ -231,7 +248,8 @@ public final class Scripts {
                 // 判成「不在线」导致完全无法解锁，见 ProtectActivity 里的说明。
                 Prefs.protectEnabled(ctx), false, false,
                 Prefs.wifiBindBssid(ctx), Prefs.wifiAllowOpen(ctx),
-                Prefs.extendUnlock(ctx), Prefs.presenceLive(ctx), Prefs.a17Compat(ctx));
+                Prefs.extendUnlock(ctx), Prefs.presenceLive(ctx), Prefs.a17Compat(ctx),
+                Prefs.screenOffOnLeave(ctx), Prefs.triggerMode(ctx));
     }
 
     /** 开关/勾选变化后：只重写配置并重启守护，不重新写脚本 */
@@ -259,13 +277,18 @@ public final class Scripts {
                     + "\n" + r.text());
         }
         Privilege.run("chmod 600 " + CONF + " " + PIN + " " + EXT_PIN, 8000);
-        // 不再整进程重启：守护在事件循环里看到 wu.reload 就重新 source 配置。
+        // 不再整进程重启：把自增序号写进 wu.reload，守护里 4 个常驻循环
+        // 各自比较「见过的序号」后重读配置（旧版是 touch 一个标记文件、谁先读到就删掉，
+        // 结果只有一个循环能重载，其余继续拿旧配置跑）。
         // 同时用一次 --present 把新条件下的在线缓存刷新掉，避免沿用旧判定。
         Report rep = new Report();
         rep.ok = true;
         rep.text = I18n.t("配置已生效", "Configuration applied");
         if (daemonAlive()) {
-            ShizukuBridge.Result rr = Privilege.run("touch " + RELOAD + "; sh " + DAEMON + " --present",
+            // ${n:-0} 兼容文件不存在 / 内容为空；非数字时脚本侧会忽略这次重载
+            ShizukuBridge.Result rr = Privilege.run(
+                    "n=$(cat " + RELOAD + " 2>/dev/null); echo $(( ${n:-0} + 1 )) > " + RELOAD
+                            + "; sh " + DAEMON + " --present",
                     60000);
             if (!rr.ok()) {
                 rep.ok = false;
@@ -448,7 +471,11 @@ public final class Scripts {
         }
         Privilege.run("chmod 700 " + DIR + " " + DAEMON + " " + STOP
                 + "; chmod 600 " + CONF + " " + PIN + " " + EXT_PIN, 8000);
+        // 记下「现在手机里跑的是哪一版脚本」，应用回前台时用它判断是否需要重新部署
+        final String fp = md5Hex(daemon);
+        Privilege.writeFile(VER, fp);
         detail.append("scripts: ").append(DAEMON).append(' ').append(daemon.length).append("B\n");
+        detail.append("fingerprint: ").append(fp).append('\n');
 
         r = Privilege.run("sh " + STOP, 15000);
         detail.append("stop: ").append(r.code).append('\n');
@@ -783,6 +810,68 @@ public final class Scripts {
     private static String noEngine() {
         return I18n.t("授权服务不可用（当前：%s）", "Privilege engine unavailable (%s)",
                 Privilege.modeLabel());
+    }
+
+    // ------------------------------------------------------ 脚本版本一致性
+
+    /** MD5 前 16 位十六进制；只用来判断「是不是同一份」，不承担安全职责 */
+    private static String md5Hex(byte[] data) {
+        if (data == null) return "";
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+            byte[] d = md.digest(data);
+            StringBuilder sb = new StringBuilder(16);
+            for (int i = 0; i < 8; i++) sb.append(String.format("%02x", d[i]));
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** APK 内置的 wu-daemon.sh 指纹 */
+    public static String assetFingerprint(Context ctx) {
+        return md5Hex(readAsset(ctx, "wu-daemon.sh"));
+    }
+
+    /** 手机里那份脚本的指纹；从未部署过返回 "" */
+    public static String deployedFingerprint() {
+        if (!shizukuOk()) return "";
+        ShizukuBridge.Result r = Privilege.run("cat " + VER + " 2>/dev/null", 8000);
+        String v = r.out.trim();
+        return v.matches("[0-9a-f]{8,32}") ? v : "";
+    }
+
+    /**
+     * 脚本是否已过期：升级了 APK，但手机里跑的还是上次部署的旧脚本。
+     * 两种「不知道」的情况一律不报警，否则全新安装会误报：
+     * 1) 没见过 .ver（旧版本部署的，或还没部署）
+     * 2) 读不到手机里的指纹（授权不可用）
+     */
+    public static boolean scriptStale(Context ctx) {
+        String want = assetFingerprint(ctx);
+        if (want.isEmpty()) return false;
+        String have = deployedFingerprint();
+        if (have.isEmpty()) return false;
+        return !want.equals(have);
+    }
+
+    /** 全部日志（含轮转的 .old），供统计页解析 */
+    public static String logAll() {
+        if (!shizukuOk()) return "";
+        ShizukuBridge.Result r = Privilege.run(
+                "cat " + LOG + ".old 2>/dev/null; cat " + LOG + " 2>/dev/null", 30000);
+        return r.out;
+    }
+
+    /** 最近一次「设备断开 → 写回密码 → 主动熄屏」的时间戳（秒）；0 = 没有记录 */
+    public static long leaveTime() {
+        if (!shizukuOk()) return 0;
+        ShizukuBridge.Result r = Privilege.run("cat /data/local/tmp/wu.scr 2>/dev/null", 8000);
+        try {
+            return Long.parseLong(r.out.trim());
+        } catch (Throwable t) {
+            return 0;
+        }
     }
 
     private static byte[] readAsset(Context ctx, String name) {

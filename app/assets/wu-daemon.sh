@@ -37,6 +37,23 @@ PIN_TEXT=""
 PIN_TEXT=$(printf '%s' "$PIN_TEXT" | tr -d '\r\n')
 : ${PIN_TEXT:=}
 : ${DEBOUNCE:=6}; : ${MAX_FAILS:=3}; : ${COOLDOWN:=600}
+# 延长解锁「三次确认离线」的采样间隔（秒）。本机实测一次判定约 55~60ms，
+# 间隔合计越大越保守；0.25/0.5 总耗时约 0.93s（原 0.5/1 为 1.67s）。
+: ${EXT_GAP1:=0.25}; : ${EXT_GAP2:=0.5}
+# 1 = 失去解锁条件（蓝牙 / WiFi 全部离线）后主动熄屏，把「只解不锁」补成闭环。
+# 默认 0。只有这一个开关，没有「范围」子开关 —— 原因：
+# 延长解锁走 remove PIN，断开时脚本先 extend_restore 写回密码、再熄屏，
+# 熄屏发生的那一刻手机已经有密码了。所以「手机没密码所以要熄屏」的前提
+# 从来就不成立；旧版 SCREEN_OFF_ONLY_EXTEND=1 实际等于把熄屏关掉。
+: ${SCREEN_OFF_ON_LEAVE:=0}
+# 解锁条件（应用侧三选一，必须选一项才允许部署）：
+#   screen = 亮屏立即注入
+#   touch  = 亮屏后必须「上滑」才注入
+#   power  = 只有「电源键」点亮屏幕才注入
+#   none   = 未选择，任何来源都不注入（安全兜底：防止「以为关了其实在乱解」）
+: ${TRIGGER_MODE:=none}
+# touch 模式下上滑的最小位移（屏幕高度的 1/N，夹在 80~400px 之间）。
+: ${SWIPE_DIV:=12}
 : ${WATCH_MODE:=any}; : ${RSSI_MIN:=0}; : ${WIFI_SSIDS:=}
 # 新模型：TARGETS 每条「启用|MAC|名称」，WIFI_LIST 每条「启用|SSID|BSSID|安全(0开放/1加密/?未知)」
 : ${TARGETS:=}; : ${WIFI_LIST:=}; : ${WIFI_REQUIRED:=0}; : ${WIFI_UNLOCK:=0}
@@ -66,11 +83,23 @@ log() {
   echo "$(date '+%m-%d %H:%M:%S') $*" >> $LOG
 }
 
-# 应用改设置后只写 config.conf 并 touch $RELOAD，守护在下一个事件前重读配置，
-# 不再为了一个开关整进程重启（每次重启至少 2 秒，还会丢一次亮屏事件）
+# 应用改设置后写 config.conf，并把一个自增序号写进 $RELOAD；
+# 每个常驻子进程各自比较「我见过的序号」，不再靠「删文件」广播。
+#
+# 为什么不能用删文件的做法（旧版就是）：守护里有 4 个常驻循环（兜底轮询 /
+# 触摸监听 / 离开检测 / logcat 事件），谁先跑到就先 rm 掉那个标记文件，
+# 剩下的 3 个永远读不到这次改动，继续用旧配置跑下去。表现为：
+#   · 把「上滑解锁」改成「亮屏立即解锁」后，触摸循环仍以为自己是 touch 模式（反之更危险：
+#     改成 touch 后别的循环仍按亮屏即解锁注入）
+#   · 打开「断开后熄屏」后，离开检测循环里的 SCREEN_OFF_ON_LEAVE 仍是 0 → 熄屏不生效
+# 序号是幂等的：读到几就记几，漏不掉，也不需要删。
+# 空值 = 没写过序号（旧版应用 touch 出来的空文件），此时不重载，避免每次循环都重读配置。
+CFG_TOKEN=""
 reload_conf() {
-  [ -f "$RELOAD" ] || return 0
-  rm -f "$RELOAD" 2>/dev/null
+  _t=$(cat "$RELOAD" 2>/dev/null | tr -d '\r\n')
+  case "$_t" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$_t" = "$CFG_TOKEN" ] && return 0
+  CFG_TOKEN=$_t
   . "$CONF" 2>/dev/null
   [ -f "$OPTS" ] && . "$OPTS"
   PIN_TEXT=""
@@ -78,6 +107,9 @@ reload_conf() {
   PIN_TEXT=$(printf '%s' "$PIN_TEXT" | tr -d '\r\n')
   : ${PIN_TEXT:=}
   : ${DEBOUNCE:=6}; : ${MAX_FAILS:=3}; : ${COOLDOWN:=600}
+  : ${EXT_GAP1:=0.25}; : ${EXT_GAP2:=0.5}
+  : ${SCREEN_OFF_ON_LEAVE:=0}
+  : ${TRIGGER_MODE:=none}; : ${SWIPE_DIV:=12}
   : ${WATCH_MODE:=any}; : ${RSSI_MIN:=0}; : ${WIFI_SSIDS:=}
   : ${TARGETS:=}; : ${WIFI_LIST:=}; : ${WIFI_REQUIRED:=0}; : ${WIFI_UNLOCK:=0}
   : ${SIM_GUARD:=0}
@@ -86,7 +118,7 @@ reload_conf() {
   : ${EXTEND_UNLOCK:=0}; : ${PRESENCE_LIVE:=0}; : ${A17_COMPAT:=1}
   : ${MUSIC_RETURN:=0}; : ${MUSIC_OPEN_APP:=0}; : ${MUSIC_OPEN_PKG:=}; : ${MUSIC_SWIPE:=0}
   : ${SKIP_WHEN_UNLOCKED:=1}
-  log "config reloaded (presence_live=${PRESENCE_LIVE} wifi_unlock=${WIFI_UNLOCK})"
+  log "config reloaded (token=$_t trigger=${TRIGGER_MODE:-none} offleave=${SCREEN_OFF_ON_LEAVE} presence_live=${PRESENCE_LIVE} wifi_unlock=${WIFI_UNLOCK})"
 }
 
 # 毫秒时钟：读 /proc/uptime，无进程开销（10ms 精度，够用来定位瓶颈）
@@ -574,6 +606,60 @@ awake() {
   dumpsys power 2>/dev/null | grep -qE 'Display Power: state=ON|mWakefulness=Awake'
 }
 
+# ---------------------------------------------------------------- 电源键唤醒判定
+# 系统在 dumpsys power 里记下每次亮屏的原因（AOSP WAKE_REASON_*）：
+#   1 = 电源键   2 = 通知   3 = 手势/抬起   4 = 业务（应用请求）   5 = 插拔电源   6 = 其他
+# power 模式只认 1。本机（澎湃 4 / Android 17）实测：熄屏后按电源键点亮 → reason=1。
+# 只在 power 模式下调用，每次多一次 dumpsys（约 55ms）。
+# 当前记录的亮屏来源（--check 诊断用；判定逻辑见 wake_by_power）
+wake_reason() {
+  dumpsys power 2>/dev/null | sed -n 's/.*mLastWakeReason=\([0-9][0-9]*\).*/\1/p' | head -n 1
+}
+
+wake_by_power() {
+  p=$(dumpsys power 2>/dev/null)
+  r=$(printf '%s\n' "$p" | sed -n 's/.*mLastWakeReason=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  if [ -z "$r" ]; then
+    # 读不到就放行：宁可退化成「亮屏即解锁」，也不要出现「按了电源键不解锁」
+    log "power: 读不到 mLastWakeReason，本次按电源键处理"
+    return 0
+  fi
+  if [ "$r" != "1" ]; then
+    log "skip: 唤醒来源非电源键（reason=$r）"
+    return 1
+  fi
+  # 时间窗：只认「刚刚」发生的唤醒。部分 ROM 不刷新该字段，
+  # 若不校验会把所有亮屏都当成电源键，等于悄悄退回亮屏即解锁。
+  # 本机实测格式：mLastWakeTime=706415514 (330173 ms ago)
+  # 优先用括号里的「N ms ago」——它与唤醒时刻同基准，不受 uptime 取整影响。
+  wt=$(printf '%s\n' "$p" | sed -n 's/.*mLastWakeTime=\([^ ]*\).*/\1/p' | head -n 1)
+  age=""
+  ago=$(printf '%s\n' "$p" | sed -n 's/.*mLastWakeTime=[0-9][0-9]* (\([0-9][0-9]*\) ms ago).*/\1/p' | head -n 1)
+  if [ -n "$ago" ]; then
+    age=$ago
+  else
+    case "$wt" in
+      +*s*ms)
+        sec=${wt#+}; sec=${sec%s*ms}; msec=${wt##*s}; msec=${msec%ms}
+        case "$sec$msec" in
+          ''|*[!0-9]*) age="" ;;
+          *) age=$((sec * 1000 + msec)) ;;
+        esac
+        ;;
+      ''|*[!0-9]*) age="" ;;                 # +2m5s 等更长写法或非数字：不判时间
+      *)
+        up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+        [ -n "$up" ] && age=$((up * 1000 - wt))    # 现在 - 唤醒时刻 = 多久以前
+        ;;
+    esac
+  fi
+  if [ -n "$age" ] && { [ "$age" -lt 0 ] || [ "$age" -gt 3000 ]; }; then
+    log "skip: 唤醒时间不在窗口内（${age}ms）"
+    return 1
+  fi
+  return 0
+}
+
 wait_unlocked() {
   n=0
   while [ $n -lt 12 ]; do
@@ -662,6 +748,9 @@ unlock_ok() {
   fi
   fails=0; cooldowns=0; paused_until=0; status=ok; reason=ok
   save_state
+  # 收尾：bouncer 已显示时 dismiss-keyguard 只改状态、窗口不自己退场，
+  # 表现为「已解锁但画面停在密码页，得再摸一下才回桌面」。见 settle_unlock_screen。
+  settle_unlock_screen
   # 延长解锁：刚刚成功解锁一次，且设备在线 → 临时关闭锁屏密码
   if [ "$EXTEND_UNLOCK" = "1" ] && [ ! -f $EXT ]; then
     ( extend_clear ) &
@@ -669,6 +758,29 @@ unlock_ok() {
   # 音乐锁屏返回：放到后台，避免拖慢解锁完成时间
   [ "$MUSIC_RETURN" = "1" ] && ( music_return ) &
   return 0
+}
+
+# 解锁成功后把残留的锁屏层按下去。
+# 触发条件：解锁判定已经成功（locked 为 false），但当前焦点仍在 SystemUI /
+# NotificationShade / keyguard 上 —— 说明逻辑上解开了，画面上没退场。
+# 连续两次都没退场才补一个 HOME，避免打断正常的解锁转场。
+settle_unlock_screen() {
+  [ "$A17_COMPAT" = "1" ] || return 0
+  _f=$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)
+  case "$_f" in
+    *NotificationShade*|*StatusBar*|*systemui*|*SystemUI*|*keyguard*|*Keyguard*) ;;
+    *) return 0 ;;
+  esac
+  log "settle: 解锁后仍停在锁屏层，收尾一次"
+  wm dismiss-keyguard
+  sleep 0.12
+  _f2=$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)
+  case "$_f2" in
+    *NotificationShade*|*StatusBar*|*systemui*|*SystemUI*|*keyguard*|*Keyguard*)
+      log "settle: 锁屏层未退场，补一次 HOME"
+      input keyevent 3
+      ;;
+  esac
 }
 
 # 打开指定应用的启动 Activity。
@@ -779,7 +891,7 @@ do_unlock_slow() {
 
 # ---- 延长解锁（实验性，激进手段）----
 # 原理：确认设备在线并成功解锁一次后，用 locksettings 清除锁屏密码并 set-disabled true，
-# 之后亮屏无需再输入；在线条件不再满足时，先连续 3 次独立判定离线（立即 → +0.5s → +1.5s），
+# 之后亮屏无需再输入；在线条件不再满足时，先连续 3 次独立判定离线（立即 → +EXT_GAP1 → +EXT_GAP2，默认 0.25s / 0.75s），
 # 三次都离线才 set-pin 写回原 PIN 并 set-disabled false，避免一次瞬时误判来回震荡。
 # 指纹/面容在清除时会被系统作废。
 ext_pin_ok() {
@@ -867,9 +979,11 @@ presence_now() {
   echo "${online:-no}"
 }
 
-# 连续 3 次独立判定离线才恢复密码：立即 → +0.5s → +1.5s。
+# 连续 3 次独立判定离线才恢复密码：立即 → +EXT_GAP1 → +EXT_GAP1+EXT_GAP2。
+# 默认 0 / 0.25s / 0.75s，总耗时约 0.93s（一次判定约 55ms）。
 # 任何一次「在线」或「无法判定」都放弃本次恢复，避免一次偶发的空 dump 把密码写回。
-# 返回 0 = 已恢复或本来就不需要；1 = 仍在延长（本次不注入 PIN）
+# 间隔下限：三次连查（0/0）约 167ms，但已失去「时间上分散采样」的意义，
+# 瞬态状态可能同时骗过三次，不建议低于 0.15 / 0.3（约 0.62s）。
 extend_check_offline() {
   [ -f $EXT ] || return 0
   extend_lock_begin || { log "extend: 另一个判定/恢复正在进行，跳过"; return 1; }
@@ -879,14 +993,14 @@ extend_check_offline() {
     extend_lock_end
     return 1
   fi
-  sleep 0.5
+  sleep ${EXT_GAP1:-0.25}
   st=$(presence_now)
   if [ "$st" != "no" ]; then
     log "extend: 第 2/3 次判定 ${st}，放弃恢复"
     extend_lock_end
     return 1
   fi
-  sleep 1
+  sleep ${EXT_GAP2:-0.5}
   st=$(presence_now)
   if [ "$st" != "no" ]; then
     log "extend: 第 3/3 次判定 ${st}，放弃恢复"
@@ -894,11 +1008,13 @@ extend_check_offline() {
     return 1
   fi
   log "extend: 连续 3 次判定离线，恢复锁屏密码"
-  if extend_restore; then
-    extend_lock_end
-    return 0
-  fi
+  _ok=0
+  extend_restore && _ok=1
   extend_lock_end
+  # 熄屏与密码恢复解耦：先恢复密码（有密码比没密码安全），
+  # 但恢复失败时更要熄屏 —— 那是「手机没密码且屏幕还亮着」的最坏情况。
+  screen_off_after_leave
+  [ "$_ok" = "1" ] && return 0
   return 1
 }
 
@@ -908,8 +1024,191 @@ locked_fast() {
   locked
 }
 
+# ---- 触发方式：touch（碰一下屏幕才解）----
+# 为什么不用「PIN 键盘出现」做判据：Android 17 / 澎湃 4 上没有可靠信号。
+#   1) events 缓冲区不再输出 keyguard / bouncer 事件（实测整段为空，只有 auditd）
+#   2) 密码锁屏是 secure window，uiautomator dump 拿不到 keyguard_pin_view
+#   3) dumpsys window 的焦点在「亮屏未上滑」与「已上滑」时都是 NotificationShade
+# 于是改用「用户碰了屏幕」作为等价触发：上滑出键盘必须先碰屏幕，
+# 而「亮屏瞄一眼通知」不会碰 —— 正好是这个模式要防的场景。
+# getevent 是阻塞读，纯事件驱动，不做轮询。
+touch_dev() {
+  _cache=/data/local/tmp/wu.touchdev
+  if [ -s "$_cache" ]; then
+    _c=$(cat "$_cache" 2>/dev/null)
+    [ -n "$_c" ] && [ -c "$_c" ] && { echo "$_c"; return 0; }
+  fi
+  # 注意：getevent -p 的能力表输出的是十六进制编码，不是符号名 ——
+  # ABS_MT_POSITION_X 在这里显示为 0035，直接 grep 符号名永远匹配不到。
+  # 优先用 INPUT_PROP_DIRECT（真正的触摸屏，区别于触摸板），
+  # 没有该属性时退回「含 ABS_MT 系列编码」的设备。
+  _d=$(getevent -p 2>/dev/null | awk '
+    /^add device /{dev=$4}
+    /INPUT_PROP_DIRECT/{print dev; found=1; exit}
+    /ABS \(0003\)/ && /(002f|0035|0036|0039)/{cand=dev}
+    END{if (!found && cand != "") print cand}')
+  [ -n "$_d" ] && [ -c "$_d" ] || return 1
+  echo "$_d" > "$_cache" 2>/dev/null
+  echo "$_d"
+}
+
+# 等一次「上滑」，最多 $1 秒（默认 120）。返回 0 = 用户真的上滑了。
+#
+# 为什么必须判方向而不只是「碰了一下」：
+#   轻点屏幕也会触发解锁，等于把「碰一下」当成「我要解锁」；
+#   而上滑（从锁屏往上划出 PIN 键盘）才是真的意图。两者用 Y 轴位移区分。
+# getevent -l 的格式：`/dev/input/event7: EV_ABS ABS_MT_POSITION_Y 00000a1c`
+#   —— 类型/代码是符号名，值是 16 进制、不带 0x。
+# Y 轴向下为正：上滑 = Y 递减。取「起点 - 过程中最小值」作为位移。
+# 上滑判定的位移阈值：屏幕高度的 1/SWIPE_DIV，夹在 80~400px。
+# 换成分辨率比例而不是固定像素：1080 屏的 200px 和 1440 屏的 200px 手感完全不同。
+swipe_th() {
+  _d=${SWIPE_DIV:-12}
+  case "$_d" in ''|*[!0-9]*|0) _d=12;; esac
+  _th=$(( $(screen_h) / _d ))
+  [ "$_th" -lt 80 ] && _th=80
+  [ "$_th" -gt 400 ] && _th=400
+  echo "$_th"
+}
+
+wait_swipe() {
+  _td=$(touch_dev) || return 1
+  _th=$(swipe_th)
+  # 不用 awk 做十六进制转换：gawk 的 ("0x" v)+0 恒为 0（实测），
+  # Android 上的 awk 实现也不保证支持。这里逐位转十进制，纯 POSIX。
+  timeout "${1:-120}" getevent -l "$_td" 2>/dev/null | {
+    down=0; start=-1; low=-1
+    while read -r line; do
+      case "$line" in
+        *BTN_TOUCH*DOWN*) down=1; start=-1; low=-1; continue ;;
+        *BTN_TOUCH*UP*)
+          if [ "$down" = 1 ] && [ "$start" -ge 0 ] && [ "$low" -ge 0 ] \
+             && [ $((start - low)) -ge "$_th" ]; then
+            exit 0
+          fi
+          down=0; start=-1; low=-1; continue ;;
+        *ABS_MT_POSITION_Y*) ;;
+        *) continue ;;
+      esac
+      [ "$down" = 1 ] || continue
+      v=${line##* }
+      d=0; s=$v; bad=0
+      while [ -n "$s" ]; do
+        c=${s%"${s#?}"}; s=${s#?}
+        case "$c" in
+          [0-9]) n=$c ;;
+          a|A) n=10 ;; b|B) n=11 ;; c|C) n=12 ;;
+          d|D) n=13 ;; e|E) n=14 ;; f|F) n=15 ;;
+          *) bad=1; break ;;
+        esac
+        d=$((d * 16 + n))
+      done
+      [ "$bad" = 0 ] || continue
+      if [ "$start" -lt 0 ]; then start=$d; low=$d
+      elif [ "$d" -lt "$low" ]; then low=$d; fi
+    done
+    # 流结束（超时或触摸屏消失）还没达到阈值 = 这次不算上滑
+    exit 1
+  }
+}
+
+# 兜底：只等「手指按下」，不判方向。仅用于触摸屏不上报 BTN_TOUCH 的机型。
+wait_touch() {
+  _td=$(touch_dev) || return 1
+  timeout "${1:-120}" getevent -l "$_td" 2>/dev/null \
+    | grep -m1 -qiE 'BTN_TOUCH[[:space:]]+DOWN|ABS_MT_TRACKING_ID[[:space:]]+0*[0-9a-e]'
+}
+
+# 屏幕高度（像素），用于把「上滑多少才算上滑」换算成与分辨率无关的比例。
+# wm size 输出形如 `Physical size: 1080x2616`，失败时按 2400 估。
+screen_h() {
+  _ch=/data/local/tmp/wu.screenh
+  if [ -s "$_ch" ]; then
+    _v=$(cat "$_ch" 2>/dev/null)
+    case "$_v" in ''|*[!0-9]*) ;; *) echo "$_v"; return 0;; esac
+  fi
+  _v=$(wm size 2>/dev/null | sed -n 's/.*: *[0-9]*x\([0-9]*\).*/\1/p' | tail -n1)
+  case "$_v" in ''|*[!0-9]*) _v=2400;; esac
+  echo "$_v" > "$_ch" 2>/dev/null
+  echo "$_v"
+}
+
+# 触摸屏是否上报 BTN_TOUCH（0x14a）。没有这个键码的机型无法判「按下/抬起」，
+# 上滑判定会失效 —— 这种情况退回「碰一下」，并写日志说明，避免默默解不了锁。
+has_btn_touch() {
+  _td=$(touch_dev) || return 1
+  getevent -p "$_td" 2>/dev/null | grep -qiE '014a|BTN_TOUCH'
+}
+
+# 断开后熄屏：失去解锁条件后不再保持「解着、亮着」。
+# input keyevent 26 是「切换」电源状态 —— 屏幕本来就黑时按一下反而会点亮，
+# 所以必须先确认亮屏，否则会变成「人走了，手机却自己亮了」。
+# 10 秒内只关一次：延长解锁路径与通用路径可能同时判定离开，
+# 连着按两下电源键会把屏幕重新点亮，是这里最容易出的错。
+screen_off_after_leave() {
+  [ "$SCREEN_OFF_ON_LEAVE" = "1" ] || return 0
+  _prev=$(cat /data/local/tmp/wu.scr 2>/dev/null)
+  _now=$(date +%s)
+  case "$_prev" in ''|*[!0-9]*) _prev=0;; esac
+  if [ $((_now - _prev)) -lt 10 ]; then
+    log "leave: 10 秒内已经关过一次屏，跳过"
+    return 0
+  fi
+  if ! awake; then
+    log "leave: 屏幕本来就是黑的，不再发熄屏"
+    return 0
+  fi
+  echo "$_now" > /data/local/tmp/wu.scr 2>/dev/null
+  log "leave: 解锁条件已丧失，主动熄屏"
+  input keyevent 26
+}
+
+# 「离开」确认：连续三次判定离线才熄屏，避免蓝牙瞬断把屏幕关掉。
+# 三种间隔默认 0 / 0.25s / 0.75s，合计约 0.9s。
+leave_screen_off_check() {
+  [ "$SCREEN_OFF_ON_LEAVE" = "1" ] || return 0
+  awake || return 0
+  st=$(presence_now)
+  if [ "$st" != "no" ]; then
+    log "leave: 第 1/3 次判定 ${st}，不熄屏"
+    return 0
+  fi
+  sleep ${EXT_GAP1:-0.25}
+  st=$(presence_now)
+  if [ "$st" != "no" ]; then
+    log "leave: 第 2/3 次判定 ${st}，不熄屏"
+    return 0
+  fi
+  sleep ${EXT_GAP2:-0.5}
+  st=$(presence_now)
+  if [ "$st" != "no" ]; then
+    log "leave: 第 3/3 次判定 ${st}，不熄屏"
+    return 0
+  fi
+  log "leave: 连续 3 次判定离线"
+  screen_off_after_leave
+}
+
 # 热路径：亮屏直接注入，不再 dismiss/滑动、不再 uiautomator dump
 do_unlock() {
+  # 未选择解锁条件：任何来源都不注入。这一步不论哪个触发源都要先过，
+  # 防止「三个开关都关着、脚本却还在解」这种最危险的状态。
+  if [ "$TRIGGER_MODE" = "none" ]; then
+    [ "$QUIET_ALREADY" = "1" ] || log "skip: 未选择解锁条件（trigger_mode=none, src=$TRIGGER_SRC）"
+    return
+  fi
+  # touch 模式：只认「用户上滑」这一个触发源，其余（亮屏事件 / 应用亮屏重试 /
+  # 启动时补解 / WiFi 事件）一律跳过。放在最前面，连一次 dumpsys 都不浪费。
+  if [ "$TRIGGER_MODE" = "touch" ] && [ "$TRIGGER_SRC" != "touch" ]; then
+    [ "$QUIET_ALREADY" = "1" ] || log "skip: touch 模式，等用户上滑（src=$TRIGGER_SRC）"
+    return
+  fi
+  # power 模式：只认「电源键点亮屏幕」这一次唤醒；
+  # WiFi 事件、应用亮屏重试、启动时补解、兜底轮询一律跳过。
+  if [ "$TRIGGER_MODE" = "power" ] && [ "$TRIGGER_SRC" != "power" ]; then
+    [ "$QUIET_ALREADY" = "1" ] || log "skip: power 模式，只认电源键唤醒（src=$TRIGGER_SRC）"
+    return
+  fi
   T0=$(now_ms); T_INJ=""
   if [ -z "$PIN_TEXT" ]; then
     log "abort: pin file missing ($PIN_FILE)"
@@ -1013,10 +1312,18 @@ case "$1" in
   --present)
     # 应用调用。带第二个参数 track 表示「应用正在监听蓝牙事件」，缓存可长期信任；
     # 不带参数只刷新内容、保留原有登记状态（息屏预热用）
+    _prev=none
+    [ -f $PRESENT ] && { . $PRESENT 2>/dev/null; _prev=${online:-none}; }
     presence_refresh ${2:-}
     # 延长解锁：缓存说不在线不直接写回密码；连续 3 次独立判定都离线才算真的离开
     if [ -f $EXT ]; then
       extend_check_offline || true
+    elif [ "$online" = "no" ] && { [ "$_prev" = "yes" ] || [ "$_prev" = "unknown" ]; }; then
+      # 非延长场景：只有「在线/未知 → 离线」这一次跳变才考虑熄屏，
+      # 否则每次蓝牙广播（哪怕一直离线）都会跑一遍三次确认。
+      # 必须把 unknown 也算进来：蓝牙 dump 偶尔失败一次会得到 unknown，
+      # 旧逻辑只认 yes→no，中间夹一个 unknown 就把这次离开永久吞掉（熄屏再也不发生）。
+      leave_screen_off_check || true
     fi
     cat $PRESENT 2>/dev/null
     exit 0
@@ -1100,6 +1407,12 @@ if [ "$1" = "--check" ]; then
   echo "wifi_trusted: $wtr"
   echo "presence_live: ${PRESENCE_LIVE:-0}"
   echo "a17_compat  : ${A17_COMPAT:-1}"
+  echo "trigger_mode: ${TRIGGER_MODE:-none}"
+  echo "wake_reason : $(wake_reason)（1=电源键 2=通知 3=手势 5=插电；空=系统未提供）"
+  echo "screen_off  : ${SCREEN_OFF_ON_LEAVE:-0} (1 = 失去解锁条件后熄屏)"
+  echo "swipe_div   : ${SWIPE_DIV:-12} (阈值 $(swipe_th)px / 屏高 $(screen_h))"
+  echo "touch_dev   : $(touch_dev 2>/dev/null || echo 不可用)"
+  echo "touch_btn   : $(has_btn_touch 2>/dev/null && echo yes || echo no)"
   echo "protect     : ${PROTECT_ENABLED:-0} (mac_strict=${MAC_STRICT:-1} fallback=${MAC_NAME_FALLBACK:-0} bssid=${WIFI_BIND_BSSID:-1} allow_open=${WIFI_ALLOW_OPEN:-0})"
   echo "identity    : $(cat $IDENT 2>/dev/null | head -n1)"
   echo "extended    : $([ -f $EXT ] && echo yes || echo no)"
@@ -1141,7 +1454,7 @@ done
 
 load_state
 last=0
-log "daemon started (pid $$) status=$status mode=${WATCH_MODE:-any} rssi_min=${RSSI_MIN:-0} wifi_unlock=${WIFI_UNLOCK:-0} wifi_required=${WIFI_REQUIRED:-0} sim_guard=${SIM_GUARD:-0} protect=${PROTECT_ENABLED:-0} extend=${EXTEND_UNLOCK:-0} presence_live=${PRESENCE_LIVE:-0} a17=${A17_COMPAT:-1}"
+log "daemon started (pid $$) status=$status mode=${WATCH_MODE:-any} rssi_min=${RSSI_MIN:-0} wifi_unlock=${WIFI_UNLOCK:-0} wifi_required=${WIFI_REQUIRED:-0} sim_guard=${SIM_GUARD:-0} protect=${PROTECT_ENABLED:-0} extend=${EXTEND_UNLOCK:-0} presence_live=${PRESENCE_LIVE:-0} a17=${A17_COMPAT:-1} trigger=${TRIGGER_MODE:-none} offleave=${SCREEN_OFF_ON_LEAVE:-0}"
 if [ "$status" = "disabled" ]; then
   log "state=disabled, refuse to start；请核对密码后重新部署"
   rm -rf $LOCKDIR 2>/dev/null
@@ -1161,8 +1474,9 @@ if [ -f $EXT ]; then
   fi
 fi
 
-# 启动时刷新一次在线缓存；之后完全由应用收到「蓝牙连接/断开广播」时调用 --present 维护，
-# 守护自身不做任何轮询
+# 启动时刷新一次在线缓存；之后主要由应用收到「蓝牙连接/断开广播」时调用 --present 维护。
+# 但广播不可靠（国产 ROM 会拦、应用可能被冻结），所以下面还有一条「离开检测」兜底轮询——
+# 它只在屏幕亮着（或延长解锁生效）时才查，屏幕上黑着就睡。
 ( presence_refresh ) >/dev/null 2>&1 &
 
 now=$(date +%s)
@@ -1207,7 +1521,16 @@ if [ "$POLL_NEEDED" = "1" ]; then
           case "$p" in
             *showing=true*)
               reload_conf
-              TRIGGER_SRC=fallback
+              # power 模式：只有当这次亮屏来自电源键才注入；否则这一次亮屏直接放弃
+              # （连重试也不做，避免在「抬手亮屏」上反复试）
+              if [ "$TRIGGER_MODE" = "power" ]; then
+                if ! wake_by_power; then
+                  continue
+                fi
+                TRIGGER_SRC=power
+              else
+                TRIGGER_SRC=fallback
+              fi
               QUIET_ALREADY=0
               do_unlock_guarded
               # 失败后再补两次
@@ -1226,6 +1549,106 @@ if [ "$POLL_NEEDED" = "1" ]; then
   done
 ) &
 fi
+
+# touch 触发模式：常驻监听触摸屏，只有用户「上滑」才解锁。
+# 进程始终存在但 TRIGGER_MODE 不是 touch 时只空转，方便在应用里改了开关后即时生效。
+(
+  warned=0
+  swipe=1
+  while :; do
+    load_state
+    reload_conf
+    if [ "$TRIGGER_MODE" != "touch" ]; then
+      warned=0
+      swipe=1
+      sleep 2
+      continue
+    fi
+    if ! td=$(touch_dev); then
+      if [ "$warned" = "0" ]; then
+        log "touch: 找不到触摸屏设备，暂时只靠亮屏触发"
+        warned=1
+      fi
+      sleep 10
+      continue
+    fi
+    if [ "$warned" = "1" ]; then
+      log "touch: 触摸屏 $td 可用"
+      warned=0
+    fi
+    # 有 BTN_TOUCH 才能判「按下 / 抬起」，才谈得上判上滑方向；
+    # 老机型或特殊触摸屏没有这个键码时退回「碰一下」，否则会永远解不了锁。
+    if ! has_btn_touch; then
+      if [ "$swipe" != "0" ]; then
+        log "touch: 触摸屏不上报 BTN_TOUCH，无法判上滑方向，退回「碰一下」触发"
+        swipe=0
+      fi
+    elif [ "$swipe" != "1" ]; then
+      log "touch: 触摸屏可用，恢复「必须上滑」触发"
+      swipe=1
+    fi
+    # 最多阻塞 120 秒后重来一次，让开关切换最多 2 分钟内生效
+    if [ "$swipe" = "1" ]; then
+      wait_swipe 120
+    else
+      wait_touch 120
+    fi
+    if [ $? -eq 0 ]; then
+      load_state
+      reload_conf
+      [ "$TRIGGER_MODE" = "touch" ] || continue
+      [ "$status" = "disabled" ] && exit 0
+      now=$(date +%s)
+      [ "$pause_until" -gt "$now" ] && continue
+      [ "$paused_until" -gt "$now" ] && continue
+      # 只有「亮着屏 + 还锁着」时上滑才算「想解锁」；黑屏误触直接忽略
+      awake || continue
+      locked || continue
+      TRIGGER_SRC=touch
+      QUIET_ALREADY=0
+      do_unlock_guarded
+      # 吃掉同一次上滑剩下的 MOVE / UP 事件，避免连开多次
+      sleep 0.6
+    fi
+  done
+) &
+
+# 离开检测兜底：主动盯「在线 → 离线」的跳变。
+# 为什么需要它：主路径是「蓝牙断开广播 → 应用 → --present」，但国产 ROM
+# 经常拦掉 ACL_DISCONNECTED（广播丢了、应用被冻结、Shizuku 掉了），
+# 表现就是「走了却不熄屏」，而解锁本身照常工作（守护是常驻的）。
+# 这里自带一条不依赖应用的通路：屏幕亮着才查，屏幕黑了就睡，开销可忽略。
+# 延长解锁期间必须照看（屏幕黑着也要把密码写回去），所以那种情况不睡。
+(
+  prev=""
+  while :; do
+    load_state
+    reload_conf
+    [ "$status" = "disabled" ] && exit 0
+    _ext=0
+    [ -f $EXT ] && _ext=1
+    if [ "$SCREEN_OFF_ON_LEAVE" != "1" ] && [ "$_ext" != "1" ]; then
+      prev=""; sleep 6; continue
+    fi
+    # 非延长解锁场景：屏幕黑着时熄屏没有意义，直接睡过去
+    if [ "$_ext" != "1" ] && ! awake; then
+      prev=""; sleep 6; continue
+    fi
+    cur=$(presence_now)
+    # prev 非空且不是 no → 之前判定为在线或未知，现在变成离线，才算「刚离开」。
+    # 把 unknown 也算作「之前可能还在」：一次 dump 失败不该让这次离开被永久漏掉。
+    if [ -n "$prev" ] && [ "$prev" != "no" ] && [ "$cur" = "no" ]; then
+      if [ "$_ext" = "1" ]; then
+        extend_check_offline || true
+      else
+        leave_screen_off_check || true
+      fi
+    fi
+    prev=$cur
+    # 已经离线就慢查（只为了发现「又回来了」），省掉每 6 秒一次 dumpsys
+    if [ "$cur" = "no" ]; then sleep 20; else sleep 6; fi
+  done
+) &
 
 while :; do
   # -T 1：最多回放缓冲区里最后 1 条，避免重启时把历史亮屏事件全部重放；
@@ -1276,6 +1699,11 @@ while :; do
       screen)
         log "event: screen on"
         TRIGGER_SRC=screen
+        # power 模式：旧系统走这条事件通道，同样要求「本次亮屏来自电源键」
+        if [ "$TRIGGER_MODE" = "power" ]; then
+          wake_by_power || continue
+          TRIGGER_SRC=power
+        fi
         ;;
     esac
     if [ "$paused_until" -gt 0 ] && [ "$now" -lt "$paused_until" ]; then

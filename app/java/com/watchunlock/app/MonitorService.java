@@ -38,6 +38,7 @@ public class MonitorService extends Service {
     private static final String CH_ALERT = "wu_alert";
     private static final int ID_STATUS = 1;
     private static final int ID_ALERT = 2;
+    private static final int ID_LEAVE = 3;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private ExecutorService bg;
@@ -49,6 +50,9 @@ public class MonitorService extends Service {
     private BroadcastReceiver wifiReceiver;
     private long lastIdleMs = 0L;
     private static boolean legacyChecked = false;
+    /** 「断开后自动熄屏」的时间戳水位：第一次读到只记基线，避免装完就弹一条旧通知 */
+    private long lastLeaveTs = 0L;
+    private boolean leaveInit = false;
 
     private final Shizuku.OnBinderDeadListener deadListener = new Shizuku.OnBinderDeadListener() {
         @Override
@@ -270,6 +274,12 @@ public class MonitorService extends Service {
             @Override
             public void onReceive(Context context, Intent intent) {
                 refreshPresence(true);
+                // 断开后守护要先做三次确认（约 1 秒）再写回密码、熄屏，
+                // 这里等它做完再刷一次状态，才读得到「已自动熄屏」这件事
+                if (intent != null
+                        && BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(intent.getAction())) {
+                    scheduleStatus(2500);
+                }
             }
         };
         IntentFilter f = new IntentFilter();
@@ -388,8 +398,18 @@ public class MonitorService extends Service {
                             "Not deployed yet. Open the app to deploy."));
             return;
         }
-        String status = st.containsKey("status") ? st.get("status") : "ok";
-        String reason = st.containsKey("reason") ? st.get("reason") : "ok";
+        // 「断开后自动熄屏」留痕：这是最可能让用户困惑的一个动作（屏幕突然黑了），
+        // 必须告诉他「刚才是按你的设置关的」，而不是让他怀疑手机抽风。
+        long lv = Scripts.leaveTime();
+        if (!leaveInit) {
+            leaveInit = true;
+            lastLeaveTs = lv;
+        } else if (lv > lastLeaveTs) {
+            lastLeaveTs = lv;
+            notifyLeave();
+        }
+
+        String status = st.containsKey("status") ? st.get("status") : "ok";        String reason = st.containsKey("reason") ? st.get("reason") : "ok";
         long until = parseLong(st.get("paused_until"));
         long left = until - System.currentTimeMillis() / 1000L;
         if (left < 0) left = 0;
@@ -460,6 +480,28 @@ public class MonitorService extends Service {
     private void notifyStatus(String title, String text) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) nm.notify(ID_STATUS, buildStatus(title, text));
+    }
+
+    /**
+     * 「设备断开 → 写回密码 → 主动熄屏」的留痕通知。
+     * 走状态通道（IMPORTANCE_LOW，无声音、不弹横幅），只是让人回看时知道发生过什么。
+     */
+    private void notifyLeave() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm == null) return;
+        // 只陈述确定发生过的事：屏幕是脚本关掉的。
+        // 「锁屏密码已写回」只在延长解锁生效时才成立，无条件这么写会误导用户。
+        String text = I18n.t("设备已断开，屏幕已自动关闭。若当时处于「延长解锁」，锁屏密码已同时写回。",
+                "The device disconnected and the screen was turned off. If extend unlock was active, "
+                        + "the lock-screen PIN has also been restored.");
+        Notification.Builder b = new Notification.Builder(this, CH_STATUS)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle(I18n.t("已自动熄屏并锁定", "Screen off and locked"))
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .setContentIntent(openApp());
+        nm.notify(ID_LEAVE, b.build());
     }
 
     private void notifyAlert(String key, String title, String text) {

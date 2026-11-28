@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.watchunlock.app"
-    android:versionCode="646"
-    android:versionName="6.4.6">
+    android:versionCode="651"
+    android:versionName="6.5.1">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -61,6 +61,14 @@
             android:exported="false" />
 
         <activity
+            android:name=".StatsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".DiagActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".AdbActivity"
             android:exported="false" />
 
@@ -113,5 +121,24 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!-- 通知栏磁贴：随手暂停 / 恢复。点击全程静默，不发任何通知 -->
+        <service
+            android:name=".UnlockTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- 诊断包分享：只读暴露 cache/diag 下的单个文件，依赖临时 URI 授权 -->
+        <provider
+            android:name=".DiagProvider"
+            android:authorities="com.watchunlock.app.diag"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

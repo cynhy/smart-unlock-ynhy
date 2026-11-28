@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.service.quicksettings.TileService;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -60,13 +61,22 @@ public class MainActivity extends Activity {
 
     private TextView tvDot, tvDaemon, tvShizuku, tvCond, tvNow;
     private TextView tvProtect;
+    private TextView tvStale;
     private Switch swProtect;
     private LinearLayout devBox, wifiBox;
-    private Switch swAll, swWifiUnlock, swWifiReq, swHeld, swExtend;
+    private Switch swAll, swWifiUnlock, swWifiReq, swHeld, swExtend, swOffLeave;
+    private Switch swTrigScreen, swTrigTouch, swTrigPower, swTile;
+    /** 三选一互斥同步中；防止 setChecked 触发的回调把另外两项又改回去 */
+    private boolean trigSyncing = false;
     private TextView tvExtend;
     private Button btnExtendRestore;
     private boolean extendActiveNow = false;
     private boolean extendSyncing = false;
+    private boolean offLeaveSyncing = false;
+    /** 「更好的视觉」是否开启；材质在构建时确定，切换后由设置页重建界面 */
+    private boolean glassOn = false;
+    /** 已因视觉开关变化重建过一次；防止任何异常路径下反复 recreate */
+    private boolean glassRecreated = false;
     private EditText etPin, etRssi, etPause;
     private boolean syncing = false;
 
@@ -101,6 +111,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // 设置页切换「更好的视觉」后返回，卡片材质需要整页重建才能生效
+        if (!glassRecreated && glassOn != Prefs.glass(this)) {
+            glassRecreated = true;
+            recreate();
+            return;
+        }
         // 从系统设置授权返回后，自动恢复设备列表（不必退出重进）
         boolean now = Build.VERSION.SDK_INT < 31
                 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
@@ -120,6 +136,17 @@ public class MainActivity extends Activity {
             extendSyncing = true;
             swExtend.setChecked(Prefs.extendUnlock(this));
             extendSyncing = false;
+        }
+        if (swOffLeave != null && swOffLeave.isChecked() != Prefs.screenOffOnLeave(this)) {
+            offLeaveSyncing = true;
+            swOffLeave.setChecked(Prefs.screenOffOnLeave(this));
+            offLeaveSyncing = false;
+        }
+        syncTriggerRows(Prefs.triggerMode(this));
+        if (swTile != null && swTile.isChecked() != Prefs.tileEnabled(this)) {
+            syncing = true;
+            swTile.setChecked(Prefs.tileEnabled(this));
+            syncing = false;
         }
         refreshExtendCard();
     }
@@ -145,8 +172,14 @@ public class MainActivity extends Activity {
     }
 
     private void buildUi() {
+        glassOn = Prefs.glass(this);
+        glassRecreated = false;
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(C_BG);
+        if (glassOn) {
+            sv.setBackground(Glass.backdrop(this));
+        } else {
+            sv.setBackgroundColor(C_BG);
+        }
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16), dp(20), dp(16), dp(28));
@@ -202,6 +235,21 @@ public class MainActivity extends Activity {
         lpNote.topMargin = dp(6);
         lpNote.bottomMargin = dp(14);
         root.addView(deployNote, lpNote);
+
+        // 脚本过期提示：升级 APK 只换了 assets 里的副本，手机里跑的仍是上次部署的旧脚本。
+        // 这种状态下界面一切正常、日志也不报错，只是行为还是旧逻辑 —— 必须显式提示。
+        tvStale = new TextView(this);
+        tvStale.setText(I18n.t("内置脚本已更新：手机里跑的还是旧版本，点这里重新部署",
+                "Built-in script changed: the phone still runs the old copy. Tap to deploy again."));
+        tvStale.setTextSize(12);
+        tvStale.setTextColor(Color.WHITE);
+        tvStale.setBackground(cardBg(C_DANGER));
+        tvStale.setPadding(dp(12), dp(10), dp(12), dp(10));
+        tvStale.setVisibility(View.GONE);
+        tvStale.setOnClickListener(v -> doDeploy());
+        LinearLayout.LayoutParams lpStale = new LinearLayout.LayoutParams(-1, -2);
+        lpStale.bottomMargin = dp(10);
+        root.addView(tvStale, lpStale);
 
         // 状态卡 + 增强防护：压缩状态卡，右侧并排一个总开关
         LinearLayout topRow = new LinearLayout(this);
@@ -431,12 +479,24 @@ public class MainActivity extends Activity {
         LinearLayout actRow3 = row();
         actRow3.setPadding(0, dp(6), 0, 0);
         Button bench = textButton(I18n.t("性能基准", "Performance benchmark"));
-        bench.setOnClickListener(v -> runAction(I18n.t("性能基准", "Performance benchmark"), () -> {
-            Scripts.Report r = new Scripts.Report();
-            r.ok = true;
-            r.text = Scripts.bench();
-            return r;
-        }));
+        // 结果显示在对话框里：原来走 runAction 的 toast，长文本一闪而过，看不懂测的是什么
+        bench.setOnClickListener(v -> {
+            toast(I18n.t("性能基准…", "Benchmark…"));
+            pool.execute(() -> {
+                final String text = Scripts.bench();
+                ui.post(() -> new AlertDialog.Builder(this)
+                        .setTitle(I18n.t("性能基准", "Performance benchmark"))
+                        .setMessage(I18n.t("每个关键命令各跑 3 次，数字是毫秒，越小越快。"
+                                + "它只读取系统状态，不改任何设置。\n"
+                                + "某个命令特别慢，就是本机解锁慢的那一步。\n\n",
+                                "Each key command runs three times; the number is milliseconds, lower is "
+                                        + "better. It only reads system state and changes no settings.\n"
+                                        + "A command that stands out is the step that makes unlocking slow "
+                                        + "on this device.\n\n") + text)
+                        .setPositiveButton(I18n.t("好", "OK"), null)
+                        .show());
+            });
+        });
         actRow3.addView(bench, new LinearLayout.LayoutParams(0, -2, 1));
         Button auth = textButton(I18n.t("授权 Shizuku", "Grant Shizuku permission"));
         auth.setOnClickListener(v -> {
@@ -450,7 +510,55 @@ public class MainActivity extends Activity {
         });
         actRow3.addView(auth, new LinearLayout.LayoutParams(0, -2, 1));
         actCard.addView(actRow3);
+
+        LinearLayout actRow4 = row();
+        actRow4.setPadding(0, dp(6), 0, 0);
+        Button stats = textButton(I18n.t("解锁统计", "Stats"));
+        stats.setOnClickListener(v -> startActivity(new Intent(this, StatsActivity.class)));
+        Button diag = textButton(I18n.t("诊断包", "Diagnostics"));
+        diag.setOnClickListener(v -> startActivity(new Intent(this, DiagActivity.class)));
+        Button runLog = textButton(I18n.t("运行日志", "Run log"));
+        runLog.setOnClickListener(v -> startActivity(new Intent(this, LogActivity.class)));
+        addWeighted(actRow4, stats);
+        addWeighted(actRow4, diag);
+        addWeighted(actRow4, runLog);
+        actCard.addView(actRow4);
+
         addTo(root, actCard, dp(12));
+
+        // 解锁方式：三种触发条件互斥，独立成卡（原来塞在「高级」里，用户找不到）
+        LinearLayout unlockCard = card();
+        unlockCard.addView(sectionTitle(I18n.t("解锁方式", "Unlock method")));
+        unlockCard.addView(hint(I18n.t("三选一，只能开一个。三个都关着时不会自动解锁，也不能部署。",
+                "Choose one of three. Only one can be on. With all three off the phone never unlocks "
+                        + "itself, and deploying is blocked.")));
+        swTrigScreen = switchRow(unlockCard,
+                I18n.t("亮屏立即解锁", "Unlock as soon as the screen wakes"),
+                "", "screen".equals(Prefs.triggerMode(this)),
+                v -> onTriggerToggle("screen", v));
+        swTrigTouch = switchRow(unlockCard,
+                I18n.t("亮屏后上滑解锁", "Unlock after swiping up on the lock screen"),
+                "", "touch".equals(Prefs.triggerMode(this)),
+                v -> onTriggerToggle("touch", v));
+        swTrigPower = switchRow(unlockCard,
+                I18n.t("使用电源键亮屏后立即解锁", "Unlock only when woken by the power button"),
+                I18n.t("只有按电源键点亮屏幕时才输入密码。双击屏幕、抬起手腕、通知到达点亮屏幕一般都不会解锁，"
+                                + "不排除一些系统可能修改相应事件名称，造成不解锁或误解锁。",
+                        "Types the PIN only when the screen is woken by the power button. Double-tap, "
+                                + "raise-to-wake and notification wake-ups generally do not unlock; on some "
+                                + "systems these events are named differently, which may cause a missed or an "
+                                + "unexpected unlock."),
+                "power".equals(Prefs.triggerMode(this)),
+                v -> onTriggerToggle("power", v));
+        unlockCard.addView(hint(I18n.t("上滑判定读取触摸屏上报的坐标（不需要额外权限）；电源键判定读取系统记录的唤醒来源。"
+                        + "个别系统可能改写这两类事件，导致该解锁时没解锁、或不按电源键也解锁；"
+                        + "可在诊断包的 trigger_mode / wake_reason / touch_dev / touch_btn / swipe_div 几行确认。",
+                "The swipe check reads coordinates reported by the touch screen (no extra permission); "
+                        + "the power-button check reads the wake-up source recorded by the system. Some systems "
+                        + "report these events differently, which may cause a missed or an unexpected unlock; "
+                        + "check trigger_mode / wake_reason / touch_dev / touch_btn / swipe_div in the "
+                        + "diagnostics bundle.")));
+        addTo(root, unlockCard, dp(12));
 
         // 高级
         LinearLayout advCard = card();
@@ -479,6 +587,65 @@ public class MainActivity extends Activity {
             runAction(I18n.t("恢复锁屏密码", "Restore PIN"), () -> Scripts.extendRestore(this));
         });
         advCard.addView(btnExtendRestore);
+
+        // 断开后熄屏：这是唯一会让手机「自己黑屏」的功能，所以要写清后果 + 二次确认
+        swOffLeave = switchRow(advCard, I18n.t("设备断开后自动熄屏", "Turn the screen off when the device disconnects"),
+                I18n.t("设备连着就按选定方式解锁，断开就熄屏，让「解」和「锁」成对出现。\n"
+                                + "判定依据只有蓝牙连接状态：关机、放进充电盒、走出蓝牙范围、手动断开都算断开；"
+                                + "连续三次确认仍不在线才熄屏，避免信号抖一下就黑屏。\n"
+                                + "注意：本应用只知道「连没连」，不知道「戴没戴」。"
+                                + "摘下耳机但蓝牙仍连着，不会熄屏；设备连着而人不在，仍会解锁。",
+                        "Unlocks while a paired device is connected and turns the screen off once it "
+                                + "disconnects, so unlocking and locking come in pairs.\n"
+                                + "The only signal used is the Bluetooth connection state: powered off, back "
+                                + "in the charging case, out of range or manually disconnected all count as "
+                                + "disconnected; the screen goes off only after three consecutive checks "
+                                + "still find nothing online, so a brief drop does not blank the screen.\n"
+                                + "Note: this app knows whether a device is connected, not whether it is "
+                                + "being worn. Taking an earbud out while it stays connected will not turn "
+                                + "the screen off, and a device left connected while you are away will "
+                                + "still unlock the phone."),
+                Prefs.screenOffOnLeave(this), v -> {
+                    if (offLeaveSyncing) return;
+                    if (v) {
+                        confirmOffLeave();
+                    } else {
+                        Prefs.setScreenOffOnLeave(this, false);
+                        scheduleApply();
+                    }
+                });
+
+        swTile = switchRow(advCard, I18n.t("通知栏快捷磁贴", "Quick Settings tile"),
+                I18n.t("在控制中心放一个「自动解锁」按钮，随手暂停 1 小时。点击全程静默：不发通知、不弹提示。\n"
+                                + "打开开关不等于已经放进控制中心——还要把它加进去（点下面的按钮，或手动拖动）。",
+                        "Adds an “Auto unlock” button to Quick Settings to pause for 1 hour. Tapping it is "
+                                + "silent — no notifications, no pop-ups.\n"
+                                + "Turning this on does not add the tile by itself: add it with the button "
+                                + "below, or drag it in manually."),
+                Prefs.tileEnabled(this), v -> {
+                    if (syncing) return;
+                    Prefs.setTileEnabled(this, v);
+                    // 用户可能已经把磁贴拖到面板上了，通知系统重读一次状态
+                    try {
+                        TileService.requestListeningState(this,
+                                new android.content.ComponentName(this, UnlockTileService.class));
+                    } catch (Throwable ignored) {
+                    }
+                    if (v) {
+                        requestAddTile(true);
+                        toast(I18n.t("磁贴已启用；若控制中心里没有，点下面的「加到控制中心」",
+                                "Tile enabled. If it is not in Quick Settings, use the button below"));
+                    }
+                });
+        Button btnTile = button(I18n.t("把磁贴加到控制中心", "Add the tile to Quick Settings"));
+        btnTile.setOnClickListener(v -> requestAddTile(false));
+        addTo(advCard, btnTile, dp(6));
+        advCard.addView(hint(I18n.t("手动添加：下拉控制中心 → 点铅笔/编辑 → 把「自动解锁」拖到上面 → 完成。"
+                        + "磁贴的三种样子：深色可用（运行中）、灰色（已暂停）、划掉（应用里关掉了）。",
+                "To add it manually: pull down Quick Settings → tap the pencil/edit → drag “Auto unlock” "
+                        + "into place → Done. The tile shows three states: highlighted (running), "
+                        + "dim (paused), crossed out (turned off in the app).")));
+
         swHeld = switchRow(advCard, I18n.t("Shizuku 托管运行", "Run under Shizuku"),
                 I18n.t("守护挂在 Shizuku 进程上；关闭则用独立 nohup 进程",
                         "Daemon runs inside the Shizuku process; turn off to use a detached nohup process"),
@@ -577,9 +744,14 @@ public class MainActivity extends Activity {
     private LinearLayout card() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
-        l.setBackground(cardBg(C_CARD));
+        if (glassOn) {
+            l.setBackground(Glass.card(this));
+            l.setElevation(dp(2));
+        } else {
+            l.setBackground(cardBg(C_CARD));
+            l.setElevation(dp(1));
+        }
         l.setPadding(dp(16), dp(14), dp(16), dp(14));
-        l.setElevation(dp(1));
         return l;
     }
 
@@ -666,7 +838,7 @@ public class MainActivity extends Activity {
         s.setTextSize(11);
         s.setTextColor(C_SUB);
         texts.addView(t);
-        texts.addView(s);
+        if (sub != null && !sub.isEmpty()) texts.addView(s);
         r.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
         final Switch sw = new Switch(this);
         sw.setChecked(checked);
@@ -1044,6 +1216,8 @@ public class MainActivity extends Activity {
                 final String runMode = Scripts.options().get("RUN_MODE");
                 final Map<String, String> cfg = Scripts.config();
                 final boolean ext = Scripts.extendedActive();
+                // 脚本指纹比对：读懂资产里的副本 + 手机里的 .ver，两次读都在后台线程
+                final boolean stale = Scripts.scriptStale(MainActivity.this);
                 // Root 的就绪检测会拉起 su（首次可能弹窗），必须留在后台线程，不能放到 UI 线程
                 final String engineStatus = Privilege.statusText();
                 ui.post(new Runnable() {
@@ -1077,6 +1251,9 @@ public class MainActivity extends Activity {
                         refreshNowText();
                         extendActiveNow = ext;
                         refreshExtendCard();
+                        if (tvStale != null) {
+                            tvStale.setVisibility(stale ? View.VISIBLE : View.GONE);
+                        }
                         busy.set(false);
                     }
                 });
@@ -1419,6 +1596,27 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- 动作
 
     private void doDeploy() {
+        // 未选择解锁条件时拒绝部署：配置为 none 时守护不会注入 PIN，
+        // 直接放行只会让用户以为「部署好了但不管用」。
+        if (!Prefs.triggerChosen(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle(I18n.t("还没选择解锁条件", "No unlock condition selected"))
+                    .setMessage(I18n.t(
+                            "「解锁方式」卡片里有三个开关，请打开其中一个，然后再点「部署并启用」：\n\n"
+                                    + "· 亮屏立即解锁\n"
+                                    + "· 亮屏后上滑解锁\n"
+                                    + "· 使用电源键亮屏后立即解锁\n\n"
+                                    + "三个只能开一个。一个都不开时，手机不会自动解锁。",
+                            "Open one of the three switches in the \"Unlock method\" card, then tap "
+                                    + "Deploy again:\n\n"
+                                    + "· Unlock as soon as the screen wakes\n"
+                                    + "· Unlock after swiping up\n"
+                                    + "· Unlock only when woken by the power button\n\n"
+                                    + "Only one can be on. With all three off, the phone never unlocks itself."))
+                    .setPositiveButton(I18n.t("知道了", "Got it"), null)
+                    .show();
+            return;
+        }
         String pin = etPin.getText().toString().trim();
         if (!Scripts.validPin(pin)) {
             toast(I18n.t("PIN 必须是 4~16 位数字", "PIN must be 4–16 digits"));
@@ -1471,6 +1669,121 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    /**
+     * 尝试让系统把磁贴自动加进控制中心。
+     * Android 13 起有 StatusBarManager.requestAddTileService，但它要求系统级权限，
+     * 三方应用调用多半被拒 —— 所以全程 try/catch，失败就引导手动添加。
+     * 之前的版本只写了 requestListeningState（那只是「让系统认识这个磁贴」），
+     * 磁贴并不会因此出现在控制中心里，用户点了开关却看不到任何东西，就是这个原因。
+     */
+    private void requestAddTile(final boolean quietOnFail) {
+        try {
+            Object sbm = getSystemService("statusbar");
+            if (sbm == null) throw new IllegalStateException("no statusbar service");
+            java.lang.reflect.Method m = sbm.getClass().getMethod("requestAddTileService",
+                    android.content.ComponentName.class, CharSequence.class,
+                    android.graphics.drawable.Icon.class,
+                    java.util.concurrent.Executor.class,
+                    android.os.ResultReceiver.class);
+            java.util.concurrent.Executor ex = new java.util.concurrent.Executor() {
+                @Override
+                public void execute(Runnable r) {
+                    runOnUiThread(r);
+                }
+            };
+            m.invoke(sbm,
+                    new android.content.ComponentName(this, UnlockTileService.class),
+                    (CharSequence) I18n.t("自动解锁", "Auto unlock"),
+                    android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_stat),
+                    ex,
+                    (android.os.ResultReceiver) null);
+        } catch (Throwable t) {
+            if (!quietOnFail) {
+                toast(I18n.t("系统不允许自动添加，请手动添加：编辑 → 拖动「自动解锁」",
+                        "The system refused; add it manually: edit → drag “Auto unlock”"));
+            }
+        }
+    }
+
+    /**
+     * 三个解锁条件互斥：打开一个就关掉另外两个；关掉当前这个等于「都关闭」，
+     * 此时守护不注入任何 PIN（安全兜底），部署也会被拦下。
+     */
+    private void onTriggerToggle(String mode, boolean on) {
+        if (trigSyncing) return;
+        if (syncing) {
+            // 部署进行中不受理切换，把开关拨回与配置一致的状态
+            syncTriggerRows(Prefs.triggerMode(this));
+            return;
+        }
+        if (on) {
+            Prefs.setTriggerMode(this, mode);
+            syncTriggerRows(mode);
+            scheduleApply();
+            String msg;
+            if ("screen".equals(mode)) {
+                msg = I18n.t("已改为：亮屏立即解锁", "Now: unlock as soon as the screen wakes");
+            } else if ("touch".equals(mode)) {
+                msg = I18n.t("已改为：亮屏后上滑解锁", "Now: unlock after swiping up");
+            } else {
+                msg = I18n.t("已改为：只有电源键亮屏才解锁", "Now: unlock only via the power button");
+            }
+            toast(msg);
+        } else {
+            Prefs.setTriggerMode(this, "none");
+            syncTriggerRows("none");
+            scheduleApply();
+            toast(I18n.t("已全部关闭：现在不会自动解锁", "All off: no automatic unlock"));
+        }
+    }
+
+    /** 按配置同步三个开关，期间屏蔽回调，避免互斥时反复触发 */
+    private void syncTriggerRows(String mode) {
+        trigSyncing = true;
+        if (swTrigScreen != null) swTrigScreen.setChecked("screen".equals(mode));
+        if (swTrigTouch != null) swTrigTouch.setChecked("touch".equals(mode));
+        if (swTrigPower != null) swTrigPower.setChecked("power".equals(mode));
+        trigSyncing = false;
+    }
+
+    /**
+     * 开启「断开后熄屏」前的二次确认：这是唯一会让手机自己黑屏的开关。
+     * 判定依据是蓝牙连接状态（不是佩戴状态），用户必须知道「设备一断开就可能被锁」。
+     */
+    private void confirmOffLeave() {
+        new AlertDialog.Builder(this)
+                .setTitle(I18n.t("开启后会自动熄屏", "The screen will turn itself off"))
+                .setMessage(I18n.t(
+                        "开启后，设备断开时会先连续确认三次真的不在线（约 0.9 秒），确认后：\n\n"
+                                + "· 屏幕亮着：熄屏（同时把锁屏密码恢复，若之前处于延长解锁）\n"
+                                + "· 屏幕本来就黑：什么也不做\n\n"
+                                + "每次熄屏都会发一条静默通知，告诉你「刚才是它关的屏」。\n\n"
+                                + "副作用：设备关机、放进充电盒、走出蓝牙范围、手动断开，都会让你被锁屏。\n"
+                                + "本应用只能读到连接状态，读不到佩戴状态，所以要按「设备可能不在身上」来考虑。\n"
+                                + "若不需要，保持关闭即可（默认关闭）。",
+                        "Once enabled, the daemon confirms the device is really offline three times "
+                                + "(~0.9 s), then:\n\n"
+                                + "· screen on: turns it off (and restores the lock-screen PIN if extend "
+                                + "unlock was active)\n"
+                                + "· screen already off: does nothing\n\n"
+                                + "Every screen-off posts a silent notification so you know what happened.\n\n"
+                                + "Side effect: powering the device off, putting it back in its case, walking "
+                                + "out of Bluetooth range or disconnecting it will lock the screen.\n"
+                                + "This app can read the connection state only, not whether the device is "
+                                + "being worn, so assume the device may not be with you.\n"
+                                + "Keep this off if you do not need it (it is off by default)."))
+                .setNegativeButton(I18n.t("取消", "Cancel"), (d, w) -> {
+                    offLeaveSyncing = true;
+                    if (swOffLeave != null) swOffLeave.setChecked(false);
+                    offLeaveSyncing = false;
+                })
+                .setPositiveButton(I18n.t("开启", "Enable"), (d, w) -> {
+                    Prefs.setScreenOffOnLeave(this, true);
+                    scheduleApply();
+                })
+                .show();
     }
 
     private void confirmClean() {

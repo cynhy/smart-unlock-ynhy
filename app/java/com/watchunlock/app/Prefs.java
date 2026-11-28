@@ -119,6 +119,19 @@ public final class Prefs {
         sp(c).edit().putBoolean("vibrate", v).apply();
     }
 
+    /**
+     * 更好的视觉（默认开启）：半透明卡片 + 背景柔光，近似毛玻璃。
+     * 纯静态绘制，不涉及系统模糊与逐帧渲染，任何 Android 版本都可用；
+     * 关闭后回到纯白卡片与纯色背景。
+     */
+    public static boolean glass(Context c) {
+        return sp(c).getBoolean("glass", true);
+    }
+
+    public static void setGlass(Context c, boolean v) {
+        sp(c).edit().putBoolean("glass", v).apply();
+    }
+
     /** 音乐锁屏返回：总开关 */
     public static boolean musicReturn(Context c) {
         return sp(c).getBoolean("music_return", false);
@@ -287,6 +300,55 @@ public final class Prefs {
 
     public static void setA17Compat(Context c, boolean v) {
         sp(c).edit().putBoolean("a17_compat", v).apply();
+    }
+
+    /**
+     * 断开后主动熄屏（默认关闭）：失去解锁条件（蓝牙 / WiFi 全部离线）后把屏幕关掉，
+     * 补上「只解不锁」的缺口。
+     * 判定依据是连接状态，不是佩戴状态：设备关机、进盒、离开范围、手动断开都会触发。
+     * 副作用就是「设备一断开就被锁」，所以默认关、开启要二次确认。
+     */
+    public static boolean screenOffOnLeave(Context c) {
+        return sp(c).getBoolean("screen_off_on_leave", false);
+    }
+
+    public static void setScreenOffOnLeave(Context c, boolean v) {
+        sp(c).edit().putBoolean("screen_off_on_leave", v).apply();
+    }
+
+    /**
+     * 解锁条件（三选一，默认未选择）：
+     * "screen" = 亮屏立即解锁；"touch" = 亮屏后上滑解锁；
+     * "power"  = 只有按电源键点亮屏幕才解锁；
+     * "none"   = 未选择，任何情况下都不注入（安全兜底，防止「以为关了其实在乱解」）。
+     */
+    public static String triggerMode(Context c) {
+        String v = sp(c).getString("trigger_mode", "none");
+        if ("screen".equals(v) || "touch".equals(v) || "power".equals(v)) return v;
+        return "none";
+    }
+
+    public static void setTriggerMode(Context c, String v) {
+        String s = ("screen".equals(v) || "touch".equals(v) || "power".equals(v)) ? v : "none";
+        sp(c).edit().putString("trigger_mode", s).apply();
+    }
+
+    /** 是否已选定一种解锁条件；未选定时禁止部署 */
+    public static boolean triggerChosen(Context c) {
+        return !"none".equals(triggerMode(c));
+    }
+
+    public static boolean touchTrigger(Context c) {
+        return "touch".equals(triggerMode(c));
+    }
+
+    /** 通知栏快捷磁贴是否可用（默认开；关掉后磁贴点击无效且全程静默） */
+    public static boolean tileEnabled(Context c) {
+        return sp(c).getBoolean("tile_enabled", true);
+    }
+
+    public static void setTileEnabled(Context c, boolean v) {
+        sp(c).edit().putBoolean("tile_enabled", v).apply();
     }
 
     /** 无线调试（内置 ADB）主机与端口；主机默认本机回环 */
