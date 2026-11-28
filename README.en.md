@@ -13,13 +13,13 @@ Use a paired Bluetooth device (watch / earbuds / band) as a key: while it is onl
 ---
 
 > [!IMPORTANT]
-> **Use 6.5.1.** Other versions may have functional defects or security vulnerabilities; they are kept for history only — use them with caution.
+> **Use 6.5.3.** Other versions may have functional defects or security vulnerabilities; they are kept for history only — use them with caution.
 >
-> **After installing 6.5.1 you must deploy again, and pick one of the three unlock methods.** The daemon script changed with this version and the old one is not replaced automatically; while all three options are off, deploying is refused and no PIN is injected.
+> **After installing 6.5.3 you must deploy again.** The daemon script changed with this version and the old one is not replaced automatically. The trigger defaults to “unlock as soon as the screen wakes” and can be changed in “Unlock method”; while all three options are off, deploying is refused and no PIN is injected.
 >
-> **Wireless debugging: every build before 6.4.0 (including 6.3.9) has a known bug and may fail to pair or connect.** Use **6.4.0 or later** (the current recommendation is **6.5.1**) if you need wireless debugging; 6.4.0 fixes pairing-service discovery, connect-port discovery and the notification send button. **6.3.9 is a historical build** (versionCode 639) whose wireless debugging is unreliable — do not rely on it.
+> **Wireless debugging: every build before 6.4.0 (including 6.3.9) has a known bug and may fail to pair or connect.** Use **6.4.0 or later** (the current recommendation is **6.5.3**) if you need wireless debugging; 6.4.0 fixes pairing-service discovery, connect-port discovery and the notification send button. **6.3.9 is a historical build** (versionCode 639) whose wireless debugging is unreliable — do not rely on it.
 >
-> **Android 17 / HyperOS 4: use 6.4.6 or later (currently 6.5.1) and keep “Settings → Unlock enhancements → Android 17 compatibility” enabled.** 6.4.3 and earlier cannot detect the keyguard on Android 17 and will never unlock.
+> **Android 17 / HyperOS 4: use 6.4.6 or later (currently 6.5.3) and keep “Settings → Unlock enhancements → Android 17 compatibility” enabled.** 6.4.3 and earlier cannot detect the keyguard on Android 17 and will never unlock.
 >
 > **Unsigned APKs are never uploaded to any Release.** The repository holds source code and documentation only; Releases contain signed builds only.
 
@@ -32,19 +32,31 @@ Not suitable for:
 - Pattern or mixed-password lock screens (only a 4–16 digit numeric PIN is supported);
 - Users with very high security requirements who cannot accept shell-level access;
 
-## 6.5.1 update (recommended)
+## 6.5.3 update (recommended)
 
-> This section describes 6.5.1 (versionCode 651). The signed build is published — see [Release v6.5.1](https://github.com/cynhy/smart-unlock-ynhy/releases/tag/v6.5.1).
+> This section describes 6.5.3 (versionCode 653). The signed build is published — see [Release v6.5.3](https://github.com/cynhy/smart-unlock-ynhy/releases/tag/v6.5.3). Upgrading from 6.5.1 or earlier brings every 6.5.2 fix as well.
 
-- **Three unlock methods, choose one**: unlock as the screen wakes / unlock after swiping up / unlock only when woken by the power button. Mutually exclusive, all off by default; deploying is refused while all three are off
-- **Turn the screen off when the device disconnects** (Advanced, off by default): after three consecutive checks find every unlock condition gone, the screen turns off; the power key is pressed only while the screen is on; each screen-off posts a silent notification
-- Fix: after changing settings only one resident process picked up the new config and the rest kept the old one; each process now compares its own config sequence number
-- Fix: one failed Bluetooth read (recorded as unknown) disabled every later “left” decision until the daemon was restarted; unknown now participates in the transition check
-- Fix: unlocking after swiping up left the PIN page on screen; the focus is checked again and a Back key is sent when the system UI is still in front
-- New: unlock statistics, diagnostics export, quick-settings tile, and a stale-script banner after an upgrade
-- UI: optional frosted-glass look (on by default, Android 8.0+; the app cannot read the pixels behind its window, so it is an approximation, not a real blur)
+- **Fix: with the power-key trigger selected, any wake still unlocked the phone.** The whole system dump was read into a variable, truncated because of its size, so the wake reason was never found and every wake was allowed; only the needed lines are read now, and an unreadable reason no longer allows the unlock
+- **Fix: swipe-up still needed one more tap.** In swipe mode the PIN page is already open, but the script pulled it up again and pushed the fresh page away; swipe triggers now inject directly
+- **Fix: the screen sometimes stayed on after a disconnect and then never turned off.** It now uses a “this departure handled” marker that resets when the condition returns
+- **Tuning: the wake-unlock wait is back to 0.1 s**, the same as 6.5.1 and earlier; injection drops from about 380 ms back to about 180 ms
+- **Change: the trigger defaults to “unlock as soon as the screen wakes”**, so it works right after deploying; users who explicitly turned it off keep it off
+- New: injection self-heal (Return → tap → clear and retype) that only runs after a failure
+- Known limit: there is no reliable “PIN page is up” signal at the ADB layer — the keyguard and the PIN page share the same focus (NotificationShade) and the window list has no bouncer entry; the 0.1 s wait stays, with self-heal as the fallback
+- **You must deploy again after upgrading**
+
+## 6.5.1 update
+
+> This section describes 6.5.1 (versionCode 651), published.
+
+- **Three unlock triggers**: on screen wake / after swiping up / only when the power key wakes the screen. Mutually exclusive; deploying is refused while all three are off
+- **Turn the screen off when the device disconnects** (advanced, off by default): after the whole unlock condition fails, three confirmations then screen off; presses the power key only while the screen is on; posts a silent notification each time
+- Fix: after changing settings only one daemon process picked up the new config; each process now compares the config sequence itself
+- Fix: a single unknown Bluetooth read could permanently disable the leave detection until the daemon restarted; unknown now takes part in the decision
+- Fix: unlocking after a swipe-up left the PIN page up; the focus is re-checked and a Back key is sent while still on the system UI
+- New: unlock statistics, diagnostics export, quick-settings tile, script-version consistency warning
+- UI: optional near-frosted glass (on by default, Android 8.0+; the app cannot read pixels behind its window, so it is not real blur)
 - Announcements: the in-app changelog stopped at 6.3.6 and now covers 6.4.0 through 6.5.1
-- **Deploy and enable again after upgrading**
 
 ## 6.4.6 update (Android 17 compatibility patch)
 
@@ -89,7 +101,7 @@ Other improvements:
 
 ## 6.4.3 update (wireless-debugging fixes)
 
-> **Important: every build before 6.4.0 (including 6.3.9) has a known wireless-debugging bug — the pairing service may not be found, the connect port may be missing after pairing, or the notification send button may not respond.** Use 6.4.0 or later (6.5.1 recommended).
+> **Important: every build before 6.4.0 (including 6.3.9) has a known wireless-debugging bug — the pairing service may not be found, the connect port may be missing after pairing, or the notification send button may not respond.** Use 6.4.0 or later (6.5.3 recommended).
 
 Note: the core wireless-debugging fixes shipped in **6.4.0**; 6.4.3 keeps them and adds the split-screen hint.
 
@@ -147,11 +159,12 @@ The three are mutually exclusive; after switching, tap “Deploy & enable” aga
 
 ## Download
 
-### Recommended build (6.5.1)
+### Recommended build (6.5.3)
 
 | Version | Download | Notes |
 | --- | --- | --- |
-| **6.5.1** | [watch-unlock-6.5.1-signed.apk](https://github.com/cynhy/smart-unlock-ynhy/releases/download/v6.5.1/watch-unlock-6.5.1-signed.apk) | **Currently recommended**: three unlock methods, screen off on disconnect, config-reload fix, unlock stats / diagnostics / tile, plus the 6.4.6 Android 17 compatibility |
+| **6.5.3** | [watch-unlock-6.5.3-signed.apk](https://github.com/cynhy/smart-unlock-ynhy/releases/download/v6.5.3/watch-unlock-6.5.3-signed.apk) | **Currently recommended**: power-key trigger fixed, swipe-up no longer re-opens the PIN page, wake-unlock latency back to the 0.1 s tier; includes the 6.5.2 disconnect/self-heal work |
+| 6.5.1 | [watch-unlock-6.5.1-signed.apk](https://github.com/cynhy/smart-unlock-ynhy/releases/download/v6.5.1/watch-unlock-6.5.1-signed.apk) | Previous recommended build: three unlock methods, screen off on disconnect, config-reload fix, unlock stats / diagnostics / tile |
 | 6.4.6 | [watch-unlock-6.4.6-signed.apk](https://github.com/cynhy/smart-unlock-ynhy/releases/download/v6.4.6/watch-unlock-6.4.6-signed.apk) | Previous recommendation: Android 17 / HyperOS 4 compatibility (keyguard detection + wake polling + keypad focus), plus every 6.4.3 fix |
 | 6.4.3 | [watch-unlock-6.4.3-signed.apk](https://github.com/cynhy/smart-unlock-ynhy/releases/download/v6.4.3/watch-unlock-6.4.3-signed.apk) | Wireless-debugging fixes (pairing discovery / connect port / big send button) + Root stability fixes + Web ADB two-phone flow; **cannot unlock on Android 17** |
 
@@ -181,13 +194,13 @@ The three are mutually exclusive; after switching, tap “Deploy & enable” aga
 
 ## Quick start
 
-1. **Install**: use 6.5.1; other versions may have functional defects or security vulnerabilities.
+1. **Install**: use 6.5.3; other versions may have functional defects or security vulnerabilities.
 2. **Authorize**: Settings → Authorization method → Shizuku (recommended) / Root / Wireless debugging, and follow the on-screen steps.
 3. **Pair the device**: pair the watch / earbuds in system Bluetooth first, then tap “Rescan” in the app and tick it.
 4. **Enter the PIN**: use the same 4–16 digit PIN as the system lock screen.
 5. **Deploy & enable**: back on the home page, tap “Deploy & enable”, then lock and wake the screen to test.
 
-The complete steps, optional features and troubleshooting are in **[docs/使用说明.md](docs/使用说明.md)** (Chinese, updated to 6.5.1).
+The complete steps, optional features and troubleshooting are in **[docs/使用说明.md](docs/使用说明.md)** (Chinese, updated to 6.5.3).
 
 ## Web ADB (no loopback port)
 
@@ -248,13 +261,13 @@ Source lives in [`app/`](app). No Gradle; the build uses `aapt2 + javac + d8 + z
 
 ```powershell
 Remove-Item Env:SMART_KS_PASS -ErrorAction SilentlyContinue   # no passphrase = unsigned output only
-$env:WU_VC=651
-$env:WU_VN='6.5.1'
+$env:WU_VC=653
+$env:WU_VN='6.5.3'
 powershell -NoProfile -ExecutionPolicy Bypass -File app\build.ps1
 ```
 
 - Output: `app\build\aligned.apk` (unsigned);
-- With `SMART_KS_PASS` set (official passphrase), the output is `watch-unlock-6.5.1-signed.apk` (rename with `WU_APK`);
+- With `SMART_KS_PASS` set (official passphrase), the output is `watch-unlock-6.5.3-signed.apk` (rename with `WU_APK`);
 - Non-ASCII source paths are mirrored to `%TEMP%\watch-unlock-build` automatically, and the artifact is copied back to `app\build`;
 - Dependency jars are not committed; see [`libs/README.md`](libs/README.md).
 
@@ -262,7 +275,7 @@ Signing:
 
 ```powershell
 apksigner sign --ks <your keystore> --ks-pass pass:<passphrase> `
-  --out watch-unlock-6.5.1-signed.apk app\build\aligned.apk
+  --out watch-unlock-6.5.3-signed.apk app\build\aligned.apk
 ```
 
 ## Layout
