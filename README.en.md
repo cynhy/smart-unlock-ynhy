@@ -15,6 +15,8 @@ Use a paired Bluetooth device (watch / earbuds / band) as a key: while it is onl
 > [!IMPORTANT]
 > **Use 6.4.6.** Other versions may have functional defects or security vulnerabilities; they are kept for history only — use them with caution.
 >
+> **The source has been updated to 6.5.1**, but no signed build has been released yet; Releases still point to 6.4.6. Building 6.5.1 yourself produces an unsigned APK that cannot be installed directly.
+>
 > **Wireless debugging: every build before 6.4.0 (including 6.3.9) has a known bug and may fail to pair or connect.** Use **6.4.0 or later** (the current recommendation is **6.4.6**) if you need wireless debugging; 6.4.0 fixes pairing-service discovery, connect-port discovery and the notification send button. **6.3.9 is a historical build** (versionCode 639) whose wireless debugging is unreliable — do not rely on it.
 >
 > **Android 17 / HyperOS 4: you must use 6.4.6 and keep “Settings → Unlock enhancements → Android 17 compatibility” enabled.** 6.4.3 and earlier cannot detect the keyguard on Android 17 and will never unlock.
@@ -29,6 +31,20 @@ Not suitable for:
 
 - Pattern or mixed-password lock screens (only a 4–16 digit numeric PIN is supported);
 - Users with very high security requirements who cannot accept shell-level access;
+
+## 6.5.1 update (source only, unsigned)
+
+> This section describes source version 6.5.1 (versionCode 651). No signed build has been released; Releases still point to 6.4.6, and building it yourself yields an unsigned APK.
+
+- **Three unlock methods, choose one**: unlock as the screen wakes / unlock after swiping up / unlock only when woken by the power button. Mutually exclusive, all off by default; deploying is refused while all three are off
+- **Turn the screen off when the device disconnects** (Advanced, off by default): after three consecutive checks find every unlock condition gone, the screen turns off; the power key is pressed only while the screen is on; each screen-off posts a silent notification
+- Fix: after changing settings only one resident process picked up the new config and the rest kept the old one; each process now compares its own config sequence number
+- Fix: one failed Bluetooth read (recorded as unknown) disabled every later “left” decision until the daemon was restarted; unknown now participates in the transition check
+- Fix: unlocking after swiping up left the PIN page on screen; the focus is checked again and a Back key is sent when the system UI is still in front
+- New: unlock statistics, diagnostics export, quick-settings tile, and a stale-script banner after an upgrade
+- UI: optional frosted-glass look (on by default, Android 8.0+; the app cannot read the pixels behind its window, so it is an approximation, not a real blur)
+- Announcements: the in-app changelog stopped at 6.3.6 and now covers 6.4.0 through 6.5.1
+- **Deploy and enable again after upgrading**
 
 ## 6.4.6 update (recommended)
 
