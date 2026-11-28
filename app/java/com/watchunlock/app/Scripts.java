@@ -52,7 +52,7 @@ public final class Scripts {
     public static final String PRESENT = "/data/local/tmp/wu.present";
     private static final String RUNTIME_CACHE = "/data/local/tmp/wu.cm* /data/local/tmp/wu.kw* "
             + "/data/local/tmp/wu.ident* /data/local/tmp/wu.bt* /data/local/tmp/wu.hit* /data/local/tmp/wu.ui* "
-            + "/data/local/tmp/wu.present.tmp* /data/local/tmp/wu.reload";
+            + "/data/local/tmp/wu.present.tmp* /data/local/tmp/wu.reload /data/local/tmp/wu.leave_done";
 
     private Scripts() {
     }

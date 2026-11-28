@@ -317,13 +317,13 @@ public final class Prefs {
     }
 
     /**
-     * 解锁条件（三选一，默认未选择）：
-     * "screen" = 亮屏立即解锁；"touch" = 亮屏后上滑解锁；
+     * 解锁条件（三选一，默认「亮屏立即解锁」）：
+     * "screen" = 亮屏立即解锁（默认）；"touch" = 亮屏后上滑解锁；
      * "power"  = 只有按电源键点亮屏幕才解锁；
-     * "none"   = 未选择，任何情况下都不注入（安全兜底，防止「以为关了其实在乱解」）。
+     * "none"   = 全部关闭，任何情况下都不注入（防「以为关了其实在乱解」，此时禁止部署）。
      */
     public static String triggerMode(Context c) {
-        String v = sp(c).getString("trigger_mode", "none");
+        String v = sp(c).getString("trigger_mode", "screen");
         if ("screen".equals(v) || "touch".equals(v) || "power".equals(v)) return v;
         return "none";
     }

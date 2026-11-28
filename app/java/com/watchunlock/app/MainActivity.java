@@ -529,9 +529,11 @@ public class MainActivity extends Activity {
         // 解锁方式：三种触发条件互斥，独立成卡（原来塞在「高级」里，用户找不到）
         LinearLayout unlockCard = card();
         unlockCard.addView(sectionTitle(I18n.t("解锁方式", "Unlock method")));
-        unlockCard.addView(hint(I18n.t("三选一，只能开一个。三个都关着时不会自动解锁，也不能部署。",
-                "Choose one of three. Only one can be on. With all three off the phone never unlocks "
-                        + "itself, and deploying is blocked.")));
+        unlockCard.addView(hint(I18n.t("三选一，只能开一个。默认是「亮屏立即解锁」；"
+                        + "三个都关着时不会自动解锁，也不能部署。",
+                "Choose one of three. Only one can be on, and the default is “unlock as soon as the "
+                        + "screen wakes”; with all three off the phone never unlocks itself and deploying "
+                        + "is blocked.")));
         swTrigScreen = switchRow(unlockCard,
                 I18n.t("亮屏立即解锁", "Unlock as soon as the screen wakes"),
                 "", "screen".equals(Prefs.triggerMode(this)),

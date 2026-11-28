@@ -23,6 +23,9 @@ UI=/data/local/tmp/wu.ui$TMP
 PRESENT=/data/local/tmp/wu.present
 IDENT=/data/local/tmp/wu.ident$TMP
 EXT=/data/local/tmp/wu.extended
+# 「这次离开已处理」标记：存在表示本次失去解锁条件已经熄过屏（或无需熄屏），
+# 直到条件恢复（presence=yes）才删除。见 screen_off_after_leave 的注释。
+LEAVE_DONE=/data/local/tmp/wu.leave_done
 EXT_PIN=$DIR/extpin
 # 延长解锁的 clear / restore 互斥，防止「刚恢复又被另一个进程清除」来回震荡
 EXT_LOCK=/data/local/tmp/wu.extend.d
@@ -69,6 +72,18 @@ PIN_TEXT=$(printf '%s' "$PIN_TEXT" | tr -d '\r\n')
 : ${MUSIC_RETURN:=0}; : ${MUSIC_OPEN_APP:=0}; : ${MUSIC_OPEN_PKG:=}; : ${MUSIC_SWIPE:=0}
 : ${SKIP_WHEN_UNLOCKED:=1}
 : ${POCKET_GUARD:=0}; : ${FAST_SETTLE:=0.1}; : ${DEBUG_TIMING:=1}
+# 拉起密码页后、注入前的通用最短等待（秒）。
+# 这一档只影响「亮屏即解锁」和「电源键」两种模式：0.1 与 6.4.6 / 6.5.1 完全一致，
+# 是经过长期使用的原值，不要再往上调 —— 它会直接加在每次解锁的耗时上。
+# 为什么不能靠「检测密码页是否出现」来省掉它：ADB 层没有这个信号 ——
+# 多机型实测，锁屏与密码页的焦点都是 NotificationShade，dumpsys window 里
+# 看不到 bouncer 窗口，安全锁屏还会屏蔽 uiautomator，SystemUI 的
+# isPrimaryBouncerShowingOrWillBeShowing 在本机恒为 false 且单次查询要 470ms。
+# 上滑模式不走这条等待：密码页已由用户打开，脚本直接注入。
+: ${BOUNCER_SETTLE:=0.1}
+# 注入后的自愈开关（6.5.2）：CONFIRM_ENTER=1 未解开时补回车；
+# RETYPE_ON_MISS=1 仍锁着且输入框没收到数字时清空重打一次。都只在失败后生效。
+: ${CONFIRM_ENTER:=1}; : ${RETYPE_ON_MISS:=1}
 TRIGGER_SRC=${TRIGGER_SRC:-event}
 QUIET_ALREADY=${QUIET_ALREADY:-0}
 RELOAD=/data/local/tmp/wu.reload
@@ -617,12 +632,17 @@ wake_reason() {
 }
 
 wake_by_power() {
-  p=$(dumpsys power 2>/dev/null)
-  r=$(printf '%s\n' "$p" | sed -n 's/.*mLastWakeReason=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  # dumpsys power 整段输出约 58 万字节，塞进变量后 mksh 会丢内容：
+  # 实测同一个 shell 里「变量法命中 0 次、直接管道命中 1 次」，
+  # 于是每次都落进「读不到」分支，电源键模式被无条件放行 ——
+  # 表现就是「不管怎么亮屏都会解锁」。只取需要的两行（约 58 字节），既正确又快。
+  _wp=$(dumpsys power 2>/dev/null | grep -E 'mLastWakeReason=|mLastWakeTime=' | head -n 4)
+  r=$(printf '%s\n' "$_wp" | sed -n 's/.*mLastWakeReason=\([0-9][0-9]*\).*/\1/p' | head -n 1)
   if [ -z "$r" ]; then
-    # 读不到就放行：宁可退化成「亮屏即解锁」，也不要出现「按了电源键不解锁」
-    log "power: 读不到 mLastWakeReason，本次按电源键处理"
-    return 0
+    # 读不到来源时不再放行：放行等于悄悄退回「亮屏即解锁」，与用户选择
+    # 「只按电源键解锁」的意图相反。宁可这一次不解锁，也不要误解。
+    log "skip: 本机读不到 mLastWakeReason，无法确认是电源键，本次不解锁"
+    return 1
   fi
   if [ "$r" != "1" ]; then
     log "skip: 唤醒来源非电源键（reason=$r）"
@@ -632,9 +652,9 @@ wake_by_power() {
   # 若不校验会把所有亮屏都当成电源键，等于悄悄退回亮屏即解锁。
   # 本机实测格式：mLastWakeTime=706415514 (330173 ms ago)
   # 优先用括号里的「N ms ago」——它与唤醒时刻同基准，不受 uptime 取整影响。
-  wt=$(printf '%s\n' "$p" | sed -n 's/.*mLastWakeTime=\([^ ]*\).*/\1/p' | head -n 1)
+  wt=$(printf '%s\n' "$_wp" | sed -n 's/.*mLastWakeTime=\([^ ]*\).*/\1/p' | head -n 1)
   age=""
-  ago=$(printf '%s\n' "$p" | sed -n 's/.*mLastWakeTime=[0-9][0-9]* (\([0-9][0-9]*\) ms ago).*/\1/p' | head -n 1)
+  ago=$(printf '%s\n' "$_wp" | sed -n 's/.*mLastWakeTime=[0-9][0-9]* (\([0-9][0-9]*\) ms ago).*/\1/p' | head -n 1)
   if [ -n "$ago" ]; then
     age=$ago
   else
@@ -720,12 +740,18 @@ open_dismiss() { wm dismiss-keyguard; wait_bouncer; sleep 0.3; }
 # 热路径的开门动作：dismiss 后先等密码键盘真正拿到焦点，再注入；
 # 有全屏音乐锁屏时，这段等待是必须的，否则 PIN 会打到音乐页面上。
 open_fast() {
+  # 用户已经上滑、密码页就在眼前：这里再 dismiss 会把刚出现的界面推开、抢走焦点，
+  # 注入随即落空。现场表现就是「上滑后停在密码页，还得再点一下」。
+  # touch 模式下跳过开门，直接进入注入。
+  [ "$TRIGGER_SRC" = "touch" ] && return 0
   if [ "$UNLOCK_MODE" = "dismiss" ]; then
     wm dismiss-keyguard
-    # 安卓17适配关闭时不等键盘焦点、不加 settle，恢复旧方案的直接注入（更快）
+    # 安卓17适配关闭时直接注入（旧方案，最快）。
+    # 开启时等 BOUNCER_SETTLE 再注入。原先这里调 bouncer_ready / wait_bouncer，
+    # 但该判据在所有平台上恒为真（锁屏本身就是 NotificationShade），
+    # 等于没等，于是注入落在界面动画里被丢掉。改为固定最短等待，跨设备一致。
     if [ "$A17_COMPAT" = "1" ]; then
-      bouncer_ready || wait_bouncer
-      [ "$FAST_SETTLE" != "0" ] && sleep $FAST_SETTLE
+      [ "$FAST_SETTLE" != "0" ] && sleep ${BOUNCER_SETTLE:-0.1}
     fi
   else
     set -- $(screen_xy)
@@ -1145,8 +1171,18 @@ has_btn_touch() {
 # 所以必须先确认亮屏，否则会变成「人走了，手机却自己亮了」。
 # 10 秒内只关一次：延长解锁路径与通用路径可能同时判定离开，
 # 连着按两下电源键会把屏幕重新点亮，是这里最容易出的错。
+# 一次「离开」只处理一次：用 wu.leave_done 标记，不靠上一轮采样值判断跳变。
+# 为什么改（6.5.2）：
+#   旧实现只在「上一轮 yes/unknown → 这一轮 no」时动作。只要三次确认里
+#   任意一次读到 unknown，或判定途中屏幕恰好黑掉提前返回，这次离开就被跳过；
+#   之后一直保持离线、再没有跳变，熄屏永久不再发生 —— 表现就是「设备断了却不熄屏」。
+#   反过来，蓝牙抖动时 yes→no 反复出现，又会重复熄屏。
 screen_off_after_leave() {
   [ "$SCREEN_OFF_ON_LEAVE" = "1" ] || return 0
+  [ -f $LEAVE_DONE ] && return 0
+  # 原子占位：--present（门铃）与兜底轮询可能同时判定「刚离开」，
+  # 两边都按一次电源键会把屏幕关掉又点亮。set -C（noclobber）让创建变原子。
+  (set -C; : > $LEAVE_DONE) 2>/dev/null || return 0
   _prev=$(cat /data/local/tmp/wu.scr 2>/dev/null)
   _now=$(date +%s)
   case "$_prev" in ''|*[!0-9]*) _prev=0;; esac
@@ -1155,7 +1191,7 @@ screen_off_after_leave() {
     return 0
   fi
   if ! awake; then
-    log "leave: 屏幕本来就是黑的，不再发熄屏"
+    log "leave: 屏幕本来就是黑的，记为已处理"
     return 0
   fi
   echo "$_now" > /data/local/tmp/wu.scr 2>/dev/null
@@ -1165,8 +1201,11 @@ screen_off_after_leave() {
 
 # 「离开」确认：连续三次判定离线才熄屏，避免蓝牙瞬断把屏幕关掉。
 # 三种间隔默认 0 / 0.25s / 0.75s，合计约 0.9s。
+# 判定为 yes 或 unknown 时直接返回且不写标记 —— 下一轮还会再判，
+# 不会因为一次读不准就把这次离开吞掉。
 leave_screen_off_check() {
   [ "$SCREEN_OFF_ON_LEAVE" = "1" ] || return 0
+  [ -f $LEAVE_DONE ] && return 0
   awake || return 0
   st=$(presence_now)
   if [ "$st" != "no" ]; then
@@ -1258,13 +1297,61 @@ do_unlock() {
   input text "$PIN_TEXT"
   T_INJ=$(now_ms)
 
-  # 每次约 180ms（dumpsys 80ms + 100ms 间隔），12 次约 2 秒；
-  # 解锁一成功就立即返回，所以放宽次数只影响「失败后的等待」，不影响正常耗时
+  # 快速确认：正常情况 0.3~0.5 秒内就解开，热路径耗时基本不变
   n=0
-  while [ $n -lt 12 ]; do
+  while [ $n -lt 6 ]; do
     locked_fast || { T_VER=$(now_ms); unlock_ok "unlocked"; return; }
-    sleep 0.1; n=$((n+1))
+    sleep 0.08; n=$((n+1))
   done
+  # 下面两段是 6.5.2 加的自愈，只在快速确认失败后才走，不影响正常解锁耗时。
+  # 前提：画面确实还停在锁屏。否则 PIN 与删除键会落到刚解开的应用输入框里。
+  _kg=0
+  case "$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)" in
+    *NotificationShade*|*StatusBar*|*systemui*|*SystemUI*|*keyguard*|*Keyguard*) _kg=1;;
+  esac
+  # 一、密码页已填满但系统没有提交（部分 ROM 不按位数自动确认），补一次回车。
+  #     锁屏上回车没有其它副作用；密码不对时只多计一次失败。
+  if [ "$_kg" = "1" ] && [ "${CONFIRM_ENTER:-1}" = "1" ]; then
+    log "inject: 未解开，补一次回车"
+    input keyevent 66
+    n=0
+    while [ $n -lt 4 ]; do
+      locked_fast || { T_VER=$(now_ms); unlock_ok "unlocked"; return; }
+      sleep 0.08; n=$((n+1))
+    done
+    case "$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)" in
+      *NotificationShade*|*StatusBar*|*systemui*|*SystemUI*|*keyguard*|*Keyguard*) _kg=1;;
+      *) _kg=0;;
+    esac
+  fi
+  # 二、注入早于密码页就绪，数字根本没进输入框（bouncer_ready 只认
+  #     SystemUI 焦点，澎湃上「锁屏还没上滑」也算就绪）。清空后重打一次：
+  #     先按 位数+2 次删除键，空输入框按删除键没有副作用。
+  if [ "$_kg" = "1" ] && [ "${RETYPE_ON_MISS:-1}" = "1" ]; then
+    # 三、先轻点一次空白。亮屏后立刻开门时系统还在切换界面，注入的按键会被
+    #     直接丢掉；一次真实触摸能让密码页真正拿到焦点，之后重打的数字才会被接收。
+    #     现场实测：卡住时手动点一下屏幕，密码随即被接受并完成解锁。
+    #     坐标取屏幕中上部空白：避开顶部通知栏（8% 以内），也避开密码圆点附近的
+    #     可点区域与下方数字键盘（62% 以下）。36% 在部分机型上已贴近圆点，改为 30%。
+    if [ "${TAP_TO_FOCUS:-1}" = "1" ]; then
+      _sz=$(wm size 2>/dev/null | tail -n1 | awk '{print $NF}')
+      _tw=${_sz%x*}; _th=${_sz#*x}
+      case "${_tw}${_th}" in ''|*[!0-9]*) _tw=1080; _th=2400;; esac
+      log "inject: 轻点空白，让密码页拿到焦点"
+      input tap $((_tw / 2)) $((_th * 30 / 100)) 2>/dev/null
+      sleep 0.15
+    fi
+    _i=0
+    while [ $_i -lt $(( ${#PIN_TEXT} + 2 )) ]; do input keyevent 67; _i=$((_i+1)); done
+    sleep 0.2
+    log "inject: 输入框未收到密码，清空后重打"
+    input text "$PIN_TEXT"
+    n=0
+    while [ $n -lt 12 ]; do
+      locked_fast || { T_VER=$(now_ms); unlock_ok "unlocked"; return; }
+      sleep 0.1; n=$((n+1))
+    done
+  fi
   [ "$DEBUG_TIMING" = "1" ] && log "timing: lock=$((T_LOCK-T0))ms presence=$((T_PRES-T_LOCK))ms inject=$((T_INJ-T_PRES))ms"
   # 应用亮屏触发会每 1 秒左右重试一次。第一次往往落在键盘动画开始前，
   # 注入会被丢掉；这时不要进 10 秒慢路径占住互斥锁，立即返回让下一次重试接手。
@@ -1312,17 +1399,16 @@ case "$1" in
   --present)
     # 应用调用。带第二个参数 track 表示「应用正在监听蓝牙事件」，缓存可长期信任；
     # 不带参数只刷新内容、保留原有登记状态（息屏预热用）
-    _prev=none
-    [ -f $PRESENT ] && { . $PRESENT 2>/dev/null; _prev=${online:-none}; }
     presence_refresh ${2:-}
     # 延长解锁：缓存说不在线不直接写回密码；连续 3 次独立判定都离线才算真的离开
     if [ -f $EXT ]; then
       extend_check_offline || true
-    elif [ "$online" = "no" ] && { [ "$_prev" = "yes" ] || [ "$_prev" = "unknown" ]; }; then
-      # 非延长场景：只有「在线/未知 → 离线」这一次跳变才考虑熄屏，
-      # 否则每次蓝牙广播（哪怕一直离线）都会跑一遍三次确认。
-      # 必须把 unknown 也算进来：蓝牙 dump 偶尔失败一次会得到 unknown，
-      # 旧逻辑只认 yes→no，中间夹一个 unknown 就把这次离开永久吞掉（熄屏再也不发生）。
+    elif [ "$online" = "yes" ]; then
+      # 条件恢复：允许下一次离开再熄屏
+      rm -f $LEAVE_DONE
+    elif [ "$online" = "no" ]; then
+      # 收到一次「离线」就按整条件复核，不再和上一轮比较：
+      # 标记文件保证同一次离开只熄一次屏，三次确认挡掉蓝牙瞬断。
       leave_screen_off_check || true
     fi
     cat $PRESENT 2>/dev/null
@@ -1410,6 +1496,9 @@ if [ "$1" = "--check" ]; then
   echo "trigger_mode: ${TRIGGER_MODE:-none}"
   echo "wake_reason : $(wake_reason)（1=电源键 2=通知 3=手势 5=插电；空=系统未提供）"
   echo "screen_off  : ${SCREEN_OFF_ON_LEAVE:-0} (1 = 失去解锁条件后熄屏)"
+  echo "leave_done  : $([ -f $LEAVE_DONE ] && echo yes || echo no) (yes = 本次离开已处理，条件恢复后自动清)"
+  echo "inject_fix  : confirm_enter=${CONFIRM_ENTER:-1} retype_on_miss=${RETYPE_ON_MISS:-1} tap_to_focus=${TAP_TO_FOCUS:-1}"
+  echo "bouncer_wait: ${BOUNCER_SETTLE:-0.1}s (拉起密码页后、注入前的最短等待；上滑模式跳过)"
   echo "swipe_div   : ${SWIPE_DIV:-12} (阈值 $(swipe_th)px / 屏高 $(screen_h))"
   echo "touch_dev   : $(touch_dev 2>/dev/null || echo 不可用)"
   echo "touch_btn   : $(has_btn_touch 2>/dev/null && echo yes || echo no)"
@@ -1613,14 +1702,15 @@ fi
   done
 ) &
 
-# 离开检测兜底：主动盯「在线 → 离线」的跳变。
+# 离开检测兜底：不依赖广播，自己确认「解锁条件是否仍然成立」。
 # 为什么需要它：主路径是「蓝牙断开广播 → 应用 → --present」，但国产 ROM
 # 经常拦掉 ACL_DISCONNECTED（广播丢了、应用被冻结、Shizuku 掉了），
 # 表现就是「走了却不熄屏」，而解锁本身照常工作（守护是常驻的）。
 # 这里自带一条不依赖应用的通路：屏幕亮着才查，屏幕黑了就睡，开销可忽略。
 # 延长解锁期间必须照看（屏幕黑着也要把密码写回去），所以那种情况不睡。
+# 判定依据始终是「整体解锁条件」（全部启用设备 + WiFi 规则），
+# 不是「某台设备断了」——一次 presence_now 就把多设备与 WiFi 一起算完。
 (
-  prev=""
   while :; do
     load_state
     reload_conf
@@ -1628,25 +1718,35 @@ fi
     _ext=0
     [ -f $EXT ] && _ext=1
     if [ "$SCREEN_OFF_ON_LEAVE" != "1" ] && [ "$_ext" != "1" ]; then
-      prev=""; sleep 6; continue
+      rm -f $LEAVE_DONE; sleep 6; continue
     fi
-    # 非延长解锁场景：屏幕黑着时熄屏没有意义，直接睡过去
+    # 非延长解锁场景：屏幕黑着时熄屏没有意义，直接睡过去。
+    # 同时把「本次离开」记为已处理：否则用户亮屏的瞬间会因条件仍不满足
+    # 被立刻熄屏，看起来像手机自己在关屏。
     if [ "$_ext" != "1" ] && ! awake; then
-      prev=""; sleep 6; continue
+      [ -f $LEAVE_DONE ] || : > $LEAVE_DONE
+      sleep 6; continue
     fi
     cur=$(presence_now)
-    # prev 非空且不是 no → 之前判定为在线或未知，现在变成离线，才算「刚离开」。
-    # 把 unknown 也算作「之前可能还在」：一次 dump 失败不该让这次离开被永久漏掉。
-    if [ -n "$prev" ] && [ "$prev" != "no" ] && [ "$cur" = "no" ]; then
-      if [ "$_ext" = "1" ]; then
-        extend_check_offline || true
-      else
-        leave_screen_off_check || true
-      fi
-    fi
-    prev=$cur
-    # 已经离线就慢查（只为了发现「又回来了」），省掉每 6 秒一次 dumpsys
-    if [ "$cur" = "no" ]; then sleep 20; else sleep 6; fi
+    case "$cur" in
+      yes)
+        # 条件恢复：允许下一次离开再熄屏
+        rm -f $LEAVE_DONE
+        ;;
+      unknown)
+        # 读不准就不下结论：不写标记，下一轮再判
+        ;;
+      no)
+        if [ "$_ext" = "1" ]; then
+          extend_check_offline || true
+        else
+          leave_screen_off_check || true
+        fi
+        ;;
+    esac
+    # 还没处理完（unknown / 三次确认被否）就快查；处理完再退回慢查，
+    # 只为了发现「设备又回来了」以便清掉标记。
+    if [ "$cur" = "no" ] && [ -f $LEAVE_DONE ]; then sleep 20; else sleep 6; fi
   done
 ) &
 
