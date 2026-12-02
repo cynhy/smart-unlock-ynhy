@@ -321,7 +321,7 @@ More in [docs/使用说明.md §7](docs/使用说明.md#7-常见问题) (Chinese
 
 This project is released under **BSD-3-Clause**, see [LICENSE](LICENSE). Third-party components, licenses and copyright notices are listed in **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**, mainly:
 
-- Shizuku / Shizuku API (Apache-2.0) — authorization and shell execution;
+- Shizuku app (RikkaApps, Apache-2.0) and the Shizuku-API library (MIT) — authorization and shell execution;
 - Android Debug Bridge / adb (AOSP, Apache-2.0) — the built-in wireless-debugging client;
 - Termux android-tools 37.0.0p1 build (Apache-2.0) — source of the adb binary;
 - Abseil, Protobuf, Brotli, fmt, LZ4, PCRE2 (Apache-2.0), zstd, zlib (BSD-style) — adb dependencies;
@@ -338,4 +338,10 @@ Special thanks to 晨钟酱 for the public “搞机工具箱” Web edition, wh
 
 ## Disclaimer
 
-This project is for learning and personal devices only. The unlock script, extended unlock, and Root / Shizuku / ADB authorization all touch system security boundaries; back up your data and assess the risks before use. The author is not liable for losses caused by misuse, ROM differences, revoked authorization or a lost device. Follow local laws and do not use it on devices you are not authorized to access.
+This project is licensed under **BSD-3-Clause**, which permits use, modification and redistribution (including commercial use) provided the copyright notice and the full license text are retained. The unlock script, extended unlock, and Root / Shizuku / ADB authorization all touch system security boundaries; back up your data and assess the risks before use. The author is not liable for losses caused by misuse, ROM differences, revoked authorization or a lost device. Follow local laws and do not use it on devices you are not authorized to access.
+
+## License
+
+- This project: BSD-3-Clause, full text in [LICENSE](LICENSE)
+- Third-party components: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); full texts ship inside the APK under `assets/licenses/`
+- libusb, used by adb, is LGPL-2.1 and statically linked; source and relinking material are under `third_party/`

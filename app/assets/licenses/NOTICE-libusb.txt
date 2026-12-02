@@ -1,0 +1,23 @@
+libusb
+======
+
+Copyright (C) 2001-2024, libusb developers
+Licensed under the GNU Lesser General Public License, version 2.1.
+
+This application links libusb statically into libadb.so. The libusb source
+code was not modified by this application; it is the copy bundled by the
+Termux `android-tools` build (configured with
+-DANDROID_TOOLS_USE_BUNDLED_LIBUSB=ON), which may carry Android-specific
+patches.
+
+Upstream project:
+    https://github.com/libusb/libusb
+
+Source code and relinking instructions for the exact copy used here:
+    https://github.com/cynhy/smart-unlock-ynhy/tree/main/third_party/libusb
+
+Full license text:
+    LGPL-2.1.txt
+
+Written offer: source code and build instructions are available on request
+from ynhyttmy@qq.com.

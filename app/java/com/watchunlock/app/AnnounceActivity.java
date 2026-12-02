@@ -608,24 +608,33 @@ public class AnnounceActivity extends Activity {
         creditsTitle.setOnClickListener(v -> showLicenses());
         credits.addView(creditsTitle);
         credits.addView(body(I18n.t(
-                "本应用使用了以下开源项目，在此致谢：\n\n"
-                        + "· Shizuku（RikkaApps，Apache-2.0）——免 root 授权框架与 API\n"
+                "本应用按 BSD-3-Clause 授权，并使用以下开源项目：\n\n"
+                        + "· 本项目：BSD-3-Clause，Copyright (c) 2026, ynhyttmy\n"
+                        + "· Shizuku 主程序（RikkaApps，Apache-2.0）与 Shizuku-API 库（MIT）——免 root 授权\n"
                         + "· Android Debug Bridge / adb（AOSP，Apache-2.0）——内置无线调试客户端\n"
                         + "· Termux android-tools 37.0.0p1 构建（Termux，Apache-2.0）——adb 二进制的打包来源\n"
-                        + "· 上述二进制的依赖库：Abseil、Protobuf、Brotli、fmt、LZ4、PCRE2"
-                        + "（Apache-2.0）、zstd、zlib（BSD 式许可）\n"
+                        + "· adb 的依赖库：Abseil（Apache-2.0）、Protobuf（BSD-3）、Brotli（MIT）、"
+                        + "fmt（MIT）、LZ4（BSD-2）、PCRE2（BSD-3 + 例外）、zstd（BSD-3）、"
+                        + "zlib（Zlib）、libc++（Apache-2.0 + LLVM 例外）、BoringSSL（Apache-2.0）\n"
+                        + "· libusb（LGPL-2.1）——静态链接进 adb；源码与重链接材料见项目仓库 third_party/\n"
                         + "· 《搞机工具箱》Web 版 6.3.9（晨钟酱 / CzJam，GPL-3.0）——"
                         + "「网页版 ADB」入口指向的外部网页；仅链接，未打包其代码\n\n"
-                        + "以上项目的完整许可证文本与版权声明见各自官方仓库。",
-                "This app uses the following open-source projects:\n\n"
-                        + "· Shizuku (RikkaApps, Apache-2.0) — privilege framework and API\n"
+                        + "各组件许可证全文随应用放在 assets/licenses/ 目录，"
+                        + "完整清单与版权行见项目仓库 THIRD_PARTY_NOTICES.md。",
+                "This app is licensed under BSD-3-Clause and uses the following open-source projects:\n\n"
+                        + "· This app: BSD-3-Clause, Copyright (c) 2026, ynhyttmy\n"
+                        + "· Shizuku app (RikkaApps, Apache-2.0) and the Shizuku-API library (MIT) — privilege framework\n"
                         + "· Android Debug Bridge / adb (AOSP, Apache-2.0) — built-in wireless debugging client\n"
                         + "· Termux android-tools 37.0.0p1 build (Termux, Apache-2.0) — source of the bundled adb binary\n"
-                        + "· Libraries used by that binary: Abseil, Protobuf, Brotli, fmt, LZ4, PCRE2 "
-                        + "(Apache-2.0), zstd, zlib (BSD-style licenses)\n"
+                        + "· Libraries used by that binary: Abseil (Apache-2.0), Protobuf (BSD-3), Brotli (MIT), "
+                        + "fmt (MIT), LZ4 (BSD-2), PCRE2 (BSD-3 + exception), zstd (BSD-3), zlib (Zlib), "
+                        + "libc++ (Apache-2.0 + LLVM exception), BoringSSL (Apache-2.0)\n"
+                        + "· libusb (LGPL-2.1) — statically linked into adb; source and relinking material "
+                        + "are in the project repository under third_party/\n"
                         + "· “搞机工具箱” Web edition 6.3.9 (晨钟酱 / CzJam, GPL-3.0) — the external page "
                         + "linked from “Web ADB”; linked only, not bundled\n\n"
-                        + "Full license texts and copyright notices are in the upstream repositories.")));
+                        + "Full license texts ship inside the app under assets/licenses/; the complete list "
+                        + "with copyright lines is in THIRD_PARTY_NOTICES.md in the project repository.")));
         root.addView(credits, gap(12));
 
         LinearLayout contact = card();

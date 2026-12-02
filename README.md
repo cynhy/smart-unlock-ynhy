@@ -322,7 +322,7 @@ app/assets/adb-libs.zip   内置 adb 的依赖库
 
 本项目以 **BSD-3-Clause** 发布，见 [LICENSE](LICENSE)。使用的第三方组件、许可证与版权声明见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**，主要包括：
 
-- Shizuku / Shizuku API（Apache-2.0）——授权与 shell 执行；
+- Shizuku 主程序（RikkaApps，Apache-2.0）与 Shizuku-API 库（MIT）——授权与 shell 执行；
 - Android Debug Bridge / adb（AOSP，Apache-2.0）——内置无线调试客户端；
 - Termux android-tools 37.0.0p1 构建（Apache-2.0）——adb 二进制来源；
 - Abseil、Protobuf、Brotli、fmt、LZ4、PCRE2（Apache-2.0），zstd、zlib（BSD 式许可）——adb 依赖库；
@@ -339,4 +339,10 @@ app/assets/adb-libs.zip   内置 adb 的依赖库
 
 ## 免责声明
 
-本项目仅供学习与个人设备使用。解锁脚本、延长解锁、Root / Shizuku / ADB 授权均涉及系统安全边界，使用前请备份数据并自行评估风险。因误操作、ROM 差异、授权被回收或设备丢失造成的损失，作者不承担责任。请遵守当地法律法规，不要用于未经授权的设备。
+本项目按 **BSD-3-Clause** 授权，允许使用、修改与再分发（含商业用途），条件是保留版权声明与许可证全文。解锁脚本、延长解锁、Root / Shizuku / ADB 授权均涉及系统安全边界，使用前请备份数据并自行评估风险。因误操作、ROM 差异、授权被回收或设备丢失造成的损失，作者不承担责任。请遵守当地法律法规，不要用于未经授权的设备。
+
+## 许可证
+
+- 本项目：BSD-3-Clause，全文见 [LICENSE](LICENSE)
+- 第三方组件：清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；许可证全文随 APK 放在 `assets/licenses/`
+- 其中 adb 依赖的 libusb 为 LGPL-2.1，以静态方式链接，源码与重链接材料见 `third_party/`
