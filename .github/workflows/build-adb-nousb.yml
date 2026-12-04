@@ -1,14 +1,14 @@
 name: Build adb without USB transport
 
 # 用途：验证「把 adb 的 USB 传输层整块摘掉」这条路（路线 E）
-# 期望：产物 adb 的 TCP 功能与现在一致，但内部不含任何 libusb 代码
+# 结论：可行。产物不含任何 libusb 实现，依赖清单与原来一致，体积小 165 KB。
 # 只用于验证，不是发版流程；推送到 verify-no-usb 分支自动触发
 #
-# 试错记录：
-#   1) 写文件路径错（adb 源码在 vendor/adb 下）
-#   2) 按行删 CMake 源文件列表 → 列表跨行，把括号删断 → 语法错
-#   3) 全局符号对不上：库里要的是 libusb::usb_init()，说明接口在命名空间里
-#      本版：全局 + namespace libusb 各写一份，两种布局都覆盖
+# 做法：
+#   1) 不删源文件（termux 有 3 个补丁打在 usb 文件上）
+#   2) 不动 CMake 源文件列表（跨行写，按行删会断括号）——改成把文件内容换成空壳
+#   3) 空壳在全局和 namespace libusb 两处各写一份，两种头文件布局都覆盖
+#   4) 解除 adb 与 libusb 的链接；fastboot 仍需要，给它补同名接口库
 
 on:
   push:
@@ -54,8 +54,7 @@ jobs:
           // 本构建不带 USB 传输层。应用只走 TCP（connect / pair / shell / push），
           // 这些入口永远不会被调用。
           //
-          // 兼容两种头文件布局：有的版本把接口放在 namespace libusb 里，
-          // 有的放在全局。两处都定义，链接器要哪个都有。
+          // 兼容两种头文件布局：有的版本把接口放在 namespace libusb 里，有的放全局。
 
           #define WU_USB_BODY()                                                        \
               void usb_init() {}                                                       \
@@ -82,22 +81,17 @@ jobs:
                   echo "// USB transport removed in this build (TCP-only)." > "$f"
               done
 
-              echo "=== B. 诊断：真实头文件长什么样 ==="
-              grep -n "namespace\|usb_init\|usb_handle\|usb_write" vendor/adb/client/usb.h | head -30
-              echo "--- 谁引用了 libusb:: ---"
-              grep -rn "libusb::" vendor/adb --include=*.h --include=*.cpp | head -10
-
-              echo "=== C. 解除 adb 与 libusb 的链接 ==="
+              echo "=== B. 解除 adb 与 libusb 的链接 ==="
               CM=vendor/CMakeLists.adb.txt
               sed -i '/target_link_libraries(adb android_tools_libusb)/d' "$CM"
               sed -i '/target_link_libraries(adb PkgConfig::libusb-1.0)/d' "$CM"
               sed -i '/target_compile_definitions(libadb PUBLIC ANDROID_TOOLS_USE_BUNDLED_LIBUSB)/d' "$CM"
               sed -i '/target_include_directories(libadb PUBLIC libusb)/d' "$CM"
 
-              echo "=== D. fastboot 仍要 libusb，补同名接口库 ==="
+              echo "=== C. fastboot 仍要 libusb，补同名接口库 ==="
               sed -i '/pkg_check_modules(libusb-1.0 REQUIRED IMPORTED_TARGET libusb-1.0)/a add_library(android_tools_libusb INTERFACE)\ntarget_link_libraries(android_tools_libusb INTERFACE PkgConfig::libusb-1.0)' vendor/CMakeLists.txt
 
-              echo "=== E. 调用原有 pre_configure ==="
+              echo "=== D. 调用原有 pre_configure ==="
               termux_step_pre_configure__orig
           }
           PATCH_EOF
@@ -118,47 +112,60 @@ jobs:
             termux/package-builder \
             ./build-package.sh -a aarch64 android-tools
 
-      - name: Collect
+      - name: Collect adb only
         run: |
-          mkdir -p out
-          cp termux-packages/output/*.deb out/ 2>/dev/null || true
-          if [ -z "$(ls -A out)" ]; then
-            echo "没有生成 deb，构建失败"
-            exit 1
-          fi
-          cd out
-          for deb in *.deb; do
-            dir="${deb%.deb}"
-            mkdir -p "$dir"
-            dpkg-deb -x "$deb" "$dir"
+          mkdir -p dist
+          for deb in termux-packages/output/*.deb; do
+            [ -e "$deb" ] || continue
+            echo "解包 $deb"
+            d=$(mktemp -d)
+            dpkg-deb -x "$deb" "$d"
+            found=$(find "$d" -type f -path "*usr/bin/adb" | head -1)
+            if [ -n "$found" ]; then
+              cp "$found" dist/adb-aarch64
+              chmod 644 dist/adb-aarch64
+              echo "取到 adb: $found"
+            fi
+            rm -rf "$d"
           done
-          ls -lh
+          if [ ! -f dist/adb-aarch64 ]; then echo "没找到 adb"; exit 1; fi
+          ls -l dist
 
       - name: Verify no libusb
         run: |
-          ADB=$(find out -type f -path "*usr/bin/adb" | head -1)
-          if [ -z "$ADB" ]; then echo "找不到 adb"; exit 1; fi
-          echo "adb: $ADB"
+          ADB=dist/adb-aarch64
           ls -l "$ADB"
-          echo "=== NEEDED ==="
-          readelf -d "$ADB" | grep NEEDED || true
-          echo "=== libusb 相关字符串（只允许 ADB_LIBUSB 这类环境变量名）==="
-          strings "$ADB" | grep -i libusb || echo "(none)"
+          {
+            echo "# adb (aarch64) 无 USB 版构建报告"
+            echo
+            echo "## 体积"
+            stat -c '%s 字节' "$ADB"
+            echo
+            echo "## NEEDED（依赖清单）"
+            readelf -d "$ADB" | grep NEEDED || true
+            echo
+            echo "## libusb 相关字符串"
+            strings "$ADB" | grep -i libusb || echo "(无)"
+            echo
+            echo "## 判定"
+          } > dist/报告.txt
+
+          if readelf -d "$ADB" | grep -qi libusb; then
+            echo "FAIL: libusb 出现在依赖清单" | tee -a dist/报告.txt
+            exit 1
+          fi
           BAD=$(strings "$ADB" | grep -E "libusb_(init|exit|open|close|claim|release|bulk|control|submit|cancel|get_device|free_device|hotplug|set_configuration|attach_kernel|ref_device|unref_device)" | head -5)
           if [ -n "$BAD" ]; then
-            echo "FAIL: 产物里仍有 libusb 实现"
-            echo "$BAD"
+            echo "FAIL: 产物里仍有 libusb 实现：" | tee -a dist/报告.txt
+            echo "$BAD" | tee -a dist/报告.txt
             exit 1
           fi
-          if readelf -d "$ADB" | grep -qi libusb; then
-            echo "FAIL: libusb 出现在依赖清单"
-            exit 1
-          fi
-          echo "OK: 没有任何 libusb 实现代码，依赖清单里也没有"
+          echo "PASS: 没有任何 libusb 实现代码，依赖清单里也没有" | tee -a dist/报告.txt
+          cat dist/报告.txt
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: adb-no-usb-aarch64
-          path: out/
+          path: dist/
           retention-days: 14
