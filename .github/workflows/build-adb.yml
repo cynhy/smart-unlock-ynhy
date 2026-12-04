@@ -45,9 +45,20 @@ jobs:
           echo "=== 修改后 ==="
           grep -n "BUNDLED_LIBUSB\|^TERMUX_PKG_DEPENDS=" "$BUILD_SH"
 
-          # 没改成功就直接失败，别浪费构建时间
           grep -q "ANDROID_TOOLS_USE_BUNDLED_LIBUSB=OFF" "$BUILD_SH"
           grep -q "libusb" "$BUILD_SH"
+
+      - name: Patch CMake (keep android_tools_libusb target name)
+        run: |
+          cd termux-packages/vendor
+          # 关掉 bundled 后 android_tools_libusb 目标不再定义，
+          # 但 adb/fastboot 的链接语句仍引用它，导致 ld 找不到库。
+          # 补一个同名 INTERFACE 库，指向系统 libusb。
+          sed -i '/pkg_check_modules(libusb-1.0 REQUIRED IMPORTED_TARGET libusb-1.0)/a add_library(android_tools_libusb INTERFACE)\ntarget_link_libraries(android_tools_libusb INTERFACE PkgConfig::libusb-1.0)' CMakeLists.txt
+
+          echo "=== 补丁后确认 ==="
+          grep -n -A4 "pkg_check_modules(libusb-1.0" CMakeLists.txt
+          grep -q "add_library(android_tools_libusb INTERFACE)" CMakeLists.txt
 
       - name: Prepare fuse (termux builder needs fuse-overlayfs)
         run: |
@@ -55,7 +66,6 @@ jobs:
           ls -l /dev/fuse || echo "/dev/fuse missing"
           sudo chmod 666 /dev/fuse || true
           grep -i fuse /proc/filesystems || true
-          sudo usermod -aG docker "$USER" || true
 
       - name: Build adb in termux container
         run: |
