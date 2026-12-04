@@ -49,11 +49,22 @@ jobs:
           grep -q "ANDROID_TOOLS_USE_BUNDLED_LIBUSB=OFF" "$BUILD_SH"
           grep -q "libusb" "$BUILD_SH"
 
+      - name: Prepare fuse (termux builder needs fuse-overlayfs)
+        run: |
+          sudo modprobe fuse || echo "modprobe fuse failed"
+          ls -l /dev/fuse || echo "/dev/fuse missing"
+          sudo chmod 666 /dev/fuse || true
+          grep -i fuse /proc/filesystems || true
+          sudo usermod -aG docker "$USER" || true
+
       - name: Build adb in termux container
         run: |
           cd termux-packages
           mkdir -p "$HOME/.termux-build"
           docker run --rm \
+            --privileged \
+            --device /dev/fuse \
+            --security-opt apparmor:unconfined \
             -v "$PWD:/home/builder/termux-packages" \
             -v "$HOME/.termux-build:/home/builder/.termux-build" \
             -w /home/builder/termux-packages \
