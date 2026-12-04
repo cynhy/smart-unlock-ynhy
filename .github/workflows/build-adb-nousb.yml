@@ -1,0 +1,163 @@
+name: Build adb without USB transport
+
+# 用途：验证「把 adb 的 USB 传输层整个摘掉」这条路（路线 E）
+# 期望：产物 adb 的 TCP 功能与现在完全一致，但代码里不含任何 libusb
+# 触发：仓库页面 Actions → 本 workflow → Run workflow（只手动）
+# 注意：这不是发版流程，产物只作验证
+
+on:
+  # 推到这个验证分支就自动跑（不用手动点）
+  push:
+    branches:
+      - verify-no-usb
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "目标架构"
+        required: false
+        default: aarch64
+        type: choice
+        options:
+          - aarch64
+          - arm
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+
+    steps:
+      - name: Clone termux-packages
+        run: |
+          git clone --depth 1 https://github.com/termux/termux-packages
+          cd termux-packages
+          git log --oneline -1
+
+      - name: Patch build script (remove USB backend)
+        run: |
+          cd termux-packages
+          BUILD_SH=packages/android-tools/build.sh
+
+          # 1) 不编译随包的 libusb
+          sed -i 's/-DANDROID_TOOLS_USE_BUNDLED_LIBUSB=ON/-DANDROID_TOOLS_USE_BUNDLED_LIBUSB=OFF/' "$BUILD_SH"
+
+          # 2) libusb 只作构建期依赖（CMake 的 pkg_check 仍要用到它的头文件），不进产物
+          sed -i 's|^TERMUX_PKG_BUILD_DEPENDS="googletest"|TERMUX_PKG_BUILD_DEPENDS="googletest, libusb"|' "$BUILD_SH"
+
+          # 3) 注入构建钩子：解压源码后立刻改源码
+          cat >> "$BUILD_SH" <<'PATCH_EOF'
+
+termux_step_post_get_source() {
+    cd "$TERMUX_PKG_SRCDIR"
+
+    echo "=== 1. 删除 USB 传输实现 ==="
+    rm -f adb/client/usb_libusb.cpp \
+          adb/client/usb_libusb_device.cpp \
+          adb/client/usb_libusb_hotplug.cpp \
+          adb/client/usb_libusb_inhouse_hotplug.cpp \
+          adb/client/usb_linux.cpp \
+          adb/client/usb_linux_netlink.cpp
+
+    echo "=== 2. 写入 USB 空实现 ==="
+    cat > adb/client/usb_stub.cpp <<'STUB_EOF'
+#include <errno.h>
+#include <stddef.h>
+
+#include "adb.h"
+#include "client/usb.h"
+#include "sysdeps.h"
+
+// 本构建不含 USB 传输层。下面这些入口保留符号名，保证链接通过；
+// 应用只走 TCP，永远不会调用到它们。
+void usb_init() {}
+void usb_cleanup() {}
+int usb_write(usb_handle*, const void*, int) { errno = ENODEV; return -1; }
+int usb_read(usb_handle*, void*, int) { errno = ENODEV; return -1; }
+int usb_close(usb_handle*) { return 0; }
+void usb_reset(usb_handle*) {}
+void usb_kick(usb_handle*) {}
+size_t usb_get_max_packet_size(usb_handle*) { return 0; }
+STUB_EOF
+
+    echo "=== 3. 改 CMake ==="
+    # 源列表里删掉 USB 实现文件
+    sed -i '/usb_libusb/d; /usb_linux/d' vendor/CMakeLists.adb.txt
+    # 把空实现加进源列表
+    sed -i 's|add_library(libadb STATIC ${libadb_SOURCES})|list(APPEND libadb_SOURCES adb/client/usb_stub.cpp)\nadd_library(libadb STATIC ${libadb_SOURCES})|' vendor/CMakeLists.adb.txt
+    # 删掉 libusb 的链接与 bundled 专属设置（保留 if/else/endif 骨架，空分支合法）
+    sed -i '/target_link_libraries(adb android_tools_libusb)/d' vendor/CMakeLists.adb.txt
+    sed -i '/target_link_libraries(adb PkgConfig::libusb-1.0)/d' vendor/CMakeLists.adb.txt
+    sed -i '/target_compile_definitions(libadb PUBLIC ANDROID_TOOLS_USE_BUNDLED_LIBUSB)/d' vendor/CMakeLists.adb.txt
+    sed -i '/target_include_directories(libadb PUBLIC libusb)/d' vendor/CMakeLists.adb.txt
+    # 系统 libusb 的头文件路径仍需要（少数头文件会引用它）
+    sed -i 's|target_include_directories(libadb PUBLIC boringssl/include|target_include_directories(libadb PUBLIC ${libusb-1.0_INCLUDE_DIRS} boringssl/include|' vendor/CMakeLists.adb.txt
+
+    echo "=== 4. 确认改动 ==="
+    grep -n "usb_stub" vendor/CMakeLists.adb.txt || true
+    echo "--- 残留的 libusb 链接（应为空）---"
+    grep -n "target_link_libraries(adb.*libusb" vendor/CMakeLists.adb.txt || echo "(none)"
+    echo "--- usb 源文件残留（应为空）---"
+    grep -n "usb_libusb\|usb_linux" vendor/CMakeLists.adb.txt || echo "(none)"
+    ls adb/client/usb_stub.cpp
+}
+PATCH_EOF
+
+          echo "=== build.sh 尾部确认 ==="
+          tail -15 "$BUILD_SH"
+
+      - name: Build adb
+        run: |
+          cd termux-packages
+          mkdir -p "$HOME/.termux-build"
+          docker run --rm \
+            --privileged \
+            --device /dev/fuse \
+            --security-opt apparmor:unconfined \
+            -v "$PWD:/home/builder/termux-packages" \
+            -v "$HOME/.termux-build:/home/builder/.termux-build" \
+            -w /home/builder/termux-packages \
+            termux/package-builder \
+            ./build-package.sh -a ${{ inputs.arch || 'aarch64' }} android-tools
+
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp termux-packages/output/*.deb out/ 2>/dev/null || true
+          if [ -z "$(ls -A out)" ]; then
+            echo "没有生成 deb，构建失败"
+            exit 1
+          fi
+          cd out
+          for deb in *.deb; do
+            dir="${deb%.deb}"
+            mkdir -p "$dir"
+            dpkg-deb -x "$deb" "$dir"
+          done
+          ls -lh
+
+      - name: Verify no libusb
+        run: |
+          ADB=$(find out -type f -path "*usr/bin/adb" | head -1)
+          if [ -z "$ADB" ]; then echo "找不到 adb"; exit 1; fi
+          echo "adb: $ADB"
+          echo "=== 大小 ==="
+          ls -l "$ADB"
+          echo "=== NEEDED ==="
+          readelf -d "$ADB" | grep NEEDED || true
+          echo "=== 符号表里的 libusb（应为 0）==="
+          nm -a "$ADB" 2>/dev/null | grep -ci libusb || echo 0
+          echo "=== 字符串里的 libusb（应为 0）==="
+          strings "$ADB" | grep -ci libusb || echo 0
+          if strings "$ADB" | grep -qi libusb; then
+            echo "FAIL: 仍能看到 libusb 痕迹"
+            strings "$ADB" | grep -i libusb | head -20
+            exit 1
+          fi
+          echo "OK: 产物里没有 libusb"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: adb-no-usb-${{ inputs.arch || 'aarch64' }}
+          path: out/
+          retention-days: 14
