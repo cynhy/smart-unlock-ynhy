@@ -48,7 +48,7 @@ jobs:
               cd "$TERMUX_PKG_SRCDIR"
 
               echo "=== A. 写入 USB 空实现 ==="
-              cat > adb/client/usb_stub.cpp <<'STUB_EOF'
+              cat > vendor/adb/client/usb_stub.cpp <<'STUB_EOF'
           #include <errno.h>
           #include <stddef.h>
 
@@ -84,7 +84,7 @@ jobs:
               grep -n "target_link_libraries(adb.*libusb" "$CM" || echo "(none)"
               echo "--- 残留 usb 源文件（应为空）---"
               grep -n "usb_libusb\|usb_linux" "$CM" || echo "(none)"
-              ls -l adb/client/usb_stub.cpp
+              ls -l vendor/adb/client/usb_stub.cpp
 
               echo "=== D. 调用原有 pre_configure ==="
               termux_step_pre_configure__orig
