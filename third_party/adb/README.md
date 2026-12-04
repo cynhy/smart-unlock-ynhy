@@ -19,6 +19,9 @@
 -DANDROID_TOOLS_USE_BUNDLED_LIBUSB=ON     # 静态链接 libusb（本项目当前状态）
 ```
 
+> 改为动态链接（路线 B）：`build.sh` 会自动把它改成 `OFF` 并追加 `libusb` 依赖，
+> 产物搬进项目后的收尾步骤见 `SWITCH-TO-DYNAMIC.md`。
+
 其他依赖（Abseil、Protobuf、Brotli、fmt、LZ4、PCRE2、zstd、zlib、libc++）同样以
 bundled 或 Termux 预编译包的方式进入 `adb-libs.zip`，清单见 `../../THIRD_PARTY_NOTICES.md`。
 
