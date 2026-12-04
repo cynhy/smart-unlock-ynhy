@@ -1,0 +1,109 @@
+name: Build adb with dynamic libusb
+
+# 用途：路线 B —— 重建 adb，把 libusb 从静态链接改为动态链接
+# 产物：android-tools 的 .deb（含 adb 与 libusb-1.0.so 等依赖）
+# 手动触发：仓库页面 Actions → 本 workflow → Run workflow
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "目标架构"
+        required: false
+        default: aarch64
+        type: choice
+        options:
+          - aarch64
+          - arm
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+
+    steps:
+      - name: Clone termux-packages
+        run: |
+          git clone --depth 1 https://github.com/termux/termux-packages
+          cd termux-packages
+          git log --oneline -1
+
+      - name: Patch android-tools (dynamic libusb)
+        run: |
+          cd termux-packages
+          BUILD_SH=packages/android-tools/build.sh
+
+          echo "=== 修改前 ==="
+          grep -n "BUNDLED_LIBUSB\|^TERMUX_PKG_DEPENDS=" "$BUILD_SH"
+
+          # 1) 不再把 libusb 打进 adb
+          sed -i 's/-DANDROID_TOOLS_USE_BUNDLED_LIBUSB=ON/-DANDROID_TOOLS_USE_BUNDLED_LIBUSB=OFF/' "$BUILD_SH"
+
+          # 2) libusb 变成运行时依赖
+          sed -i '/^TERMUX_PKG_DEPENDS=/ s/"$/, libusb"/' "$BUILD_SH"
+
+          echo "=== 修改后 ==="
+          grep -n "BUNDLED_LIBUSB\|^TERMUX_PKG_DEPENDS=" "$BUILD_SH"
+
+          # 没改成功就直接失败，别浪费构建时间
+          grep -q "ANDROID_TOOLS_USE_BUNDLED_LIBUSB=OFF" "$BUILD_SH"
+          grep -q "libusb" "$BUILD_SH"
+
+      - name: Build adb in termux container
+        run: |
+          cd termux-packages
+          mkdir -p "$HOME/.termux-build"
+          docker run --rm \
+            -v "$PWD:/home/builder/termux-packages" \
+            -v "$HOME/.termux-build:/home/builder/.termux-build" \
+            -w /home/builder/termux-packages \
+            termux/package-builder \
+            ./build-package.sh -a ${{ inputs.arch || 'aarch64' }} android-tools
+
+      - name: Collect and unpack
+        run: |
+          mkdir -p out
+          ls -lh termux-packages/output/ || true
+          cp termux-packages/output/*.deb out/ 2>/dev/null || true
+
+          if [ -z "$(ls -A out)" ]; then
+            echo "没有生成 deb，构建失败"
+            exit 1
+          fi
+
+          cd out
+          for deb in *.deb; do
+            dir="${deb%.deb}"
+            mkdir -p "$dir"
+            dpkg-deb -x "$deb" "$dir"
+          done
+
+          echo "=== 产物 ==="
+          ls -lh
+          echo "=== adb 与 libusb ==="
+          find . -name adb -o -name "libusb-1.0.so" | head -20
+
+      - name: Verify dynamic linking
+        run: |
+          ADB=$(find out -type f -path "*usr/bin/adb" | head -1)
+          if [ -z "$ADB" ]; then
+            echo "找不到 adb"
+            exit 1
+          fi
+          echo "adb 路径: $ADB"
+          echo "=== NEEDED ==="
+          readelf -d "$ADB" | grep NEEDED || true
+
+          if readelf -d "$ADB" | grep -q "libusb-1.0.so"; then
+            echo "OK: libusb 已是动态链接"
+          else
+            echo "FAIL: 仍是静态链接，参数可能未生效"
+            exit 1
+          fi
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: adb-dynamic-libusb-${{ inputs.arch || 'aarch64' }}
+          path: out/
+          retention-days: 14
