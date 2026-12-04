@@ -142,14 +142,19 @@ jobs:
           ls -l "$ADB"
           echo "=== NEEDED ==="
           readelf -d "$ADB" | grep NEEDED || true
-          echo "=== libusb 字符串数量（应为 0）==="
-          strings "$ADB" | grep -ci libusb || echo 0
-          if strings "$ADB" | grep -qi libusb; then
-            echo "FAIL: 仍能看到 libusb 痕迹"
-            strings "$ADB" | grep -i libusb | head -20
+          echo "=== libusb 相关字符串（只允许 ADB_LIBUSB 这类环境变量名）==="
+          strings "$ADB" | grep -i libusb || echo "(none)"
+          BAD=$(strings "$ADB" | grep -E "libusb_(init|exit|open|close|claim|release|bulk|control|submit|cancel|get_device|free_device|hotplug|set_configuration|attach_kernel|ref_device|unref_device)" | head -5)
+          if [ -n "$BAD" ]; then
+            echo "FAIL: 产物里仍有 libusb 实现"
+            echo "$BAD"
             exit 1
           fi
-          echo "OK: 产物里没有 libusb"
+          if readelf -d "$ADB" | grep -qi libusb; then
+            echo "FAIL: libusb 出现在依赖清单"
+            exit 1
+          fi
+          echo "OK: 没有任何 libusb 实现代码，依赖清单里也没有"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
