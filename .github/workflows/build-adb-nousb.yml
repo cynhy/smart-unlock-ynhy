@@ -1,13 +1,14 @@
 name: Build adb without USB transport
 
-# 用途：验证「把 adb 的 USB 传输层整个摘掉」这条路（路线 E）
-# 期望：产物 adb 的 TCP 功能与现在完全一致，但代码里不含任何 libusb
+# 用途：验证「把 adb 的 USB 传输层整块摘掉」这条路（路线 E）
+# 期望：产物 adb 的 TCP 功能与现在一致，但内部不含任何 libusb 代码
 # 只用于验证，不是发版流程；推送到 verify-no-usb 分支自动触发
 #
-# 关键点：
-#   1) 不删源文件 —— termux 有 3 个补丁作用在 usb 那些文件上，删了补丁会失败
-#   2) 只改 vendor/CMakeLists.adb.txt 的源文件列表，让它们不参与编译
-#   3) 所有改动挂在 termux_step_pre_configure 里（此时补丁已打完、配置尚未开始）
+# 做法（三次试错后的最终版）：
+#   1) 不删源文件 —— termux 有 3 个补丁打在 usb 文件上，删了补丁会失败
+#   2) 不动 CMake 的源文件列表 —— 那个列表跨行写，按行删会把括号删断
+#   3) 直接把 usb 那几个 .cpp 的内容换成空壳，文件照常被编译，只是没有内容
+#   4) fastboot 仍需要 libusb，给它留一个指向系统 libusb 的同名接口库
 
 on:
   push:
@@ -35,20 +36,19 @@ jobs:
           # 1) 不编译随包的 libusb
           sed -i 's/-DANDROID_TOOLS_USE_BUNDLED_LIBUSB=ON/-DANDROID_TOOLS_USE_BUNDLED_LIBUSB=OFF/' "$BUILD_SH"
 
-          # 2) libusb 只作构建期依赖（CMake 的 pkg_check 要用头文件），不进产物
+          # 2) libusb 只作构建期依赖（fastboot 还要链接它），不进 adb
           sed -i 's|^TERMUX_PKG_BUILD_DEPENDS="googletest"|TERMUX_PKG_BUILD_DEPENDS="googletest, libusb"|' "$BUILD_SH"
 
-          # 3) 把原来的 pre_configure 改名，后面用同名函数包一层
+          # 3) 把原来的 pre_configure 改名，再用同名函数包一层
           sed -i 's/^termux_step_pre_configure()/termux_step_pre_configure__orig()/' "$BUILD_SH"
 
-          # 4) 追加包装函数
           cat >> "$BUILD_SH" <<'PATCH_EOF'
 
           termux_step_pre_configure() {
               cd "$TERMUX_PKG_SRCDIR"
 
-              echo "=== A. 写入 USB 空实现 ==="
-              cat > vendor/adb/client/usb_stub.cpp <<'STUB_EOF'
+              echo "=== A. 用空壳替换 USB 实现（文件保留，内容清空）==="
+              cat > vendor/adb/client/usb_libusb.cpp <<'STUB_EOF'
           #include <errno.h>
           #include <stddef.h>
 
@@ -56,7 +56,8 @@ jobs:
           #include "client/usb.h"
           #include "sysdeps.h"
 
-          // 本构建不含 USB 传输层。保留符号名让链接通过；应用只走 TCP，永远不会调用到。
+          // 本构建不带 USB 传输层。保留符号名让链接通过；
+          // 应用只走 TCP（connect / pair / shell / push），永远不会调用到这些入口。
           void usb_init() {}
           void usb_cleanup() {}
           int usb_write(usb_handle*, const void*, int) { errno = ENODEV; return -1; }
@@ -67,31 +68,37 @@ jobs:
           size_t usb_get_max_packet_size(usb_handle*) { return 0; }
           STUB_EOF
 
-              echo "=== B. 从编译列表剔除 USB 实现 ==="
+              for f in vendor/adb/client/usb_libusb_device.cpp \
+                       vendor/adb/client/usb_libusb_hotplug.cpp \
+                       vendor/adb/client/usb_libusb_inhouse_hotplug.cpp \
+                       vendor/adb/client/usb_linux.cpp \
+                       vendor/adb/client/usb_linux_netlink.cpp; do
+                  echo "// USB transport removed in this build (TCP-only)." > "$f"
+              done
+
+              echo "=== B. 解除 adb 与 libusb 的链接 ==="
               CM=vendor/CMakeLists.adb.txt
-              cp "$CM" "$CM.orig"
-              sed -i '/usb_libusb/d; /usb_linux/d' "$CM"
-              sed -i 's|add_library(libadb STATIC ${libadb_SOURCES})|list(APPEND libadb_SOURCES adb/client/usb_stub.cpp)\nadd_library(libadb STATIC ${libadb_SOURCES})|' "$CM"
               sed -i '/target_link_libraries(adb android_tools_libusb)/d' "$CM"
               sed -i '/target_link_libraries(adb PkgConfig::libusb-1.0)/d' "$CM"
               sed -i '/target_compile_definitions(libadb PUBLIC ANDROID_TOOLS_USE_BUNDLED_LIBUSB)/d' "$CM"
               sed -i '/target_include_directories(libadb PUBLIC libusb)/d' "$CM"
-              sed -i 's|target_include_directories(libadb PUBLIC boringssl/include|target_include_directories(libadb PUBLIC ${libusb-1.0_INCLUDE_DIRS} boringssl/include|' "$CM"
 
-              echo "=== C. 改动结果 ==="
-              grep -n "usb_stub" "$CM" || true
-              echo "--- 残留 libusb 链接（应为空）---"
+              echo "=== C. fastboot 仍要 libusb，补同名接口库 ==="
+              sed -i '/pkg_check_modules(libusb-1.0 REQUIRED IMPORTED_TARGET libusb-1.0)/a add_library(android_tools_libusb INTERFACE)\ntarget_link_libraries(android_tools_libusb INTERFACE PkgConfig::libusb-1.0)' vendor/CMakeLists.txt
+
+              echo "=== D. 检查 ==="
+              echo "--- adb 里残留的 libusb 链接（应为空）---"
               grep -n "target_link_libraries(adb.*libusb" "$CM" || echo "(none)"
-              echo "--- 残留 usb 源文件（应为空）---"
-              grep -n "usb_libusb\|usb_linux" "$CM" || echo "(none)"
-              ls -l vendor/adb/client/usb_stub.cpp
+              echo "--- 空壳文件 ---"
+              wc -l vendor/adb/client/usb_libusb.cpp vendor/adb/client/usb_linux.cpp
+              echo "--- vendor/CMakeLists.txt 里的接口库 ---"
+              grep -n -A2 "add_library(android_tools_libusb INTERFACE)" vendor/CMakeLists.txt || echo "(none)"
 
-              echo "=== D. 调用原有 pre_configure ==="
+              echo "=== E. 调用原有 pre_configure ==="
               termux_step_pre_configure__orig
           }
           PATCH_EOF
 
-          echo "=== build.sh 检查 ==="
           grep -n "termux_step_pre_configure" "$BUILD_SH"
 
       - name: Build adb
